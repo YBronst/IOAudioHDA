@@ -18,6 +18,8 @@
 
 ---
 
+## View Page ➦ [IOAudioHDA](https://chris1111.github.io/IOAudioHDA/)
+
 IOAudioHDA is a kernel extension that drives Intel High Definition Audio controllers and codecs directly. It reads the codec's widget graph at boot, finds the speaker, headphone, line out and microphone paths by itself, and publishes normal audio devices to macOS.
 
 It is a single kext that loads from your EFI folder:
