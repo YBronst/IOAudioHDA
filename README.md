@@ -3,6 +3,7 @@
 </p>
 
 <h1 align="center">IOAudioHDA</h1>
+<h2 align="center">I created it for my own personal use and am sharing it with the community.</h2>
 
 <p align="center">
   Native HD Audio for Hackintosh, injected by the bootloader.<br>
