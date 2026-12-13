@@ -116,6 +116,25 @@ pre { background: var(--panel); border: 1px solid var(--line); border-radius: 12
 .credits li { padding: 12px 0; border-top: 1px solid var(--line); max-width: 46em; }
 .credits strong { display: block; }
 
+/* Back to top */
+html { scroll-behavior: smooth; }
+.to-top {
+  position: fixed; right: 24px; bottom: 24px; z-index: 10;
+  width: 48px; height: 48px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: var(--panel); border: 1px solid var(--phosphor); color: var(--phosphor);
+  box-shadow: 0 8px 24px rgba(0,0,0,0.45), 0 0 18px rgba(94,230,208,0.18);
+  opacity: 0; visibility: hidden; transform: translateY(8px);
+  transition: opacity 0.2s ease, transform 0.2s ease, visibility 0.2s, background 0.2s ease, color 0.2s ease;
+}
+.to-top.show { opacity: 1; visibility: visible; transform: none; }
+.to-top:hover { background: var(--phosphor); color: #06231F; }
+.to-top svg { width: 22px; height: 22px; }
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .to-top { transition: none; }
+}
+
 footer { margin-top: 72px; padding: 28px 0 48px; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.95rem; }
 footer p { max-width: none; margin: 4px 0; }
 
@@ -314,5 +333,21 @@ log show --last boot | grep IOAudioHDA</pre>
     <p>Copyright (c) 2026 chris1111. All rights reserved.</p>
   </footer>
 </div>
+<a class="to-top" id="to-top" href="#top" aria-label="Back to top">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
+</a>
+<script>
+(function () {
+  var button = document.getElementById('to-top');
+  function update() { button.classList.toggle('show', window.scrollY > 600); }
+  button.addEventListener('click', function (event) {
+    event.preventDefault();
+    var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
+  });
+  window.addEventListener('scroll', update, { passive: true });
+  update();
+})();
+</script>
 </body>
 </html>
