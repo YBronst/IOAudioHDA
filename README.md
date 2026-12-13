@@ -184,6 +184,7 @@ IOAudioHDA/
 - **Intel**: High Definition Audio Specification, revision 1.0a, for controller registers, streams, verbs and parameters
 - **Linux kernel HD-audio driver**: reference for the Intel controller settings (traffic class and snoop)
 - **chris1111 and the CloverHackyColor team**: [VoodooHDA](https://github.com/CloverHackyColor/VoodooHDA), whose bootloader build first showed that IOAudioFamily can be embedded in an injected kext
+- **Claude** ([Anthropic](https://www.anthropic.com)): developed with the help of AI Claude
 
 ## License
 
