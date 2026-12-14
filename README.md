@@ -138,6 +138,7 @@ ioreg -l | grep -i "IOAudioHDA"
 | `IOAudioHDAActiveOutput` | Output pins that are on |
 | `IOAudioHDAHeadphoneDevice` | Whether the Headphones device exists right now |
 | `IOAudioHDAJackDetection` | Jacks being watched |
+| `IOAudioHDAUnusedPinsOff` | Jacks that no path uses, turned off so that an empty jack cannot add noise |
 
 Kernel messages start with `IOAudioHDA:`:
 

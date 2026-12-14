@@ -182,6 +182,8 @@ private:
     }
     bool dacShared(int index) const;
     void applySplitRoute();
+    void setOutputPin(int index, bool on);
+    void disableUnusedPins();
     bool findInputPath(const hda::Codec *codec, int pass, hda::InputPath *path) const;
     void setupMicJack();
     bool readPresence(uint32_t codec, uint32_t node);
@@ -198,7 +200,10 @@ private:
     IOTimerEventSource *familyTimer {nullptr};
     thread_call_t familyLoadCall {nullptr};
     uint32_t familyWaitTicks {0};
+    uint32_t familyNextRequest {2};           // tick of the next load request (1 s ticks)
+    volatile OSReturn familyLoadResult {0};   // result of the last load request
     bool startFamilyWait();
+    bool startHardware();
     static void familyTimerFired(OSObject *owner, IOTimerEventSource *sender);
     static void requestFamilyLoad(thread_call_param_t owner, thread_call_param_t);
     int graftAppleFamily();

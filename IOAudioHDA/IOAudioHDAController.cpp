@@ -147,15 +147,29 @@ bool IOAudioHDAController::initHardware(IOService *provider) {
     verbLock = IOLockAlloc();
     if (!verbLock) return false;
 
-    uint16_t vendor = pciDevice->configRead16(kIOPCIConfigVendorID);
-    pciVendor = vendor;
-    uint16_t device = pciDevice->configRead16(kIOPCIConfigDeviceID);
-    LOG("starting on %s [%04x:%04x]", provider->getName(), vendor, device);
-
     setDeviceName("IOAudioHDA");
     setDeviceShortName("IOAudioHDA");
     setManufacturerName("chris1111");
     setDeviceTransportType(kIOAudioDeviceTransportTypeBuiltIn);
+
+    // Nothing touches the controller yet. macOS's IOAudioFamily lives in the system kext
+    // collection, which is only available once macOS has mounted its boot volume: by waiting
+    // for it before starting the hardware, IOAudioHDA stays idle during the early boot of an
+    // installer or a macOS update, exactly like a driver that is not there.
+    if (!startFamilyWait()) {
+        setState("family-wait-failed");
+        return true;
+    }
+    setState("waiting-for-ioaudiofamily");
+    return true;
+}
+
+bool IOAudioHDAController::startHardware() {
+    IOService *provider = pciDevice;
+    uint16_t vendor = pciDevice->configRead16(kIOPCIConfigVendorID);
+    pciVendor = vendor;
+    uint16_t device = pciDevice->configRead16(kIOPCIConfigDeviceID);
+    LOG("starting on %s [%04x:%04x]", provider->getName(), vendor, device);
 
     // Bus mastering is enabled later, only when an audio engine is created.
     pciDevice->setMemoryEnable(true);
@@ -164,7 +178,7 @@ bool IOAudioHDAController::initHardware(IOService *provider) {
     if (!registerMap) {
         LOG("cannot map BAR0");
         setState("bar-map-failed");
-        return true; // stay attached so the state is visible in ioreg
+        return false;   // stays attached, the state is visible in ioreg
     }
     registers = reinterpret_cast<volatile uint8_t *>(registerMap->getVirtualAddress());
 
@@ -182,7 +196,7 @@ bool IOAudioHDAController::initHardware(IOService *provider) {
     uint16_t codecMask = 0;
     if (!resetController(&codecMask)) {
         setState("reset-failed");
-        return true;
+        return false;
     }
 
     OSNumber *mask = OSNumber::withNumber(codecMask, 16);
@@ -194,13 +208,13 @@ bool IOAudioHDAController::initHardware(IOService *provider) {
     if (!codecMask) {
         LOG("no codec reported after reset");
         setState("no-codec");
-        return true;
+        return false;
     }
 
     OSArray *codecList = OSArray::withCapacity(4);
     if (!codecList) {
         setState("no-memory");
-        return true;
+        return false;
     }
 
     for (uint32_t address = 0; address < 15; address++) {
@@ -273,7 +287,7 @@ bool IOAudioHDAController::initHardware(IOService *provider) {
     if (!hasSpeaker && !hasHeadphones && !hasLineOut) {
         LOG("no analog output path, detection only");
         setState("detected-no-output");
-        return true;
+        return false;
     }
 
     uint32_t inputStreams = (gcap >> 8) & 0xF;
@@ -281,7 +295,7 @@ bool IOAudioHDAController::initHardware(IOService *provider) {
     if (!outputStreams) {
         LOG("controller has no output stream");
         setState("no-output-stream");
-        return true;
+        return false;
     }
     outputStream = hda::kRegSDBase + inputStreams * hda::kSDSize;
 
@@ -302,14 +316,7 @@ bool IOAudioHDAController::initHardware(IOService *provider) {
     if (splitOutputs) applySplitRoute();
     else              applyOutputRoute(autoOutput());
 
-    // The audio devices are created once macOS's own IOAudioFamily is in memory and grafted
-    // (see graftAppleFamily): the embedded family alone is invisible to Core Audio.
-    if (!startFamilyWait()) {
-        setState("family-wait-failed");
-        return true;
-    }
-    setState("waiting-for-ioaudiofamily");
-    return true;
+    return true;   // ready: the audio devices can be created
 }
 
 bool IOAudioHDAController::createAudioDevices() {
@@ -371,6 +378,7 @@ bool IOAudioHDAController::createAudioDevices() {
         }
     }
 
+    disableUnusedPins();
     startJackDetection();
 
     setState(inputEngine ? "engine-active-in-out" : "engine-active");
@@ -803,10 +811,22 @@ void IOAudioHDAController::configurePath(const hda::OutputPath &path, uint16_t f
         if (via->type == hda::kWidgetSelector) {
             sendVerb(codec->address, via->node, hda::kVerbSetConnectSelect, path.viaConnection, nullptr);
         } else if (via->caps & hda::kWidgetCapsInAmp) {
+            // Open only the DAC input of the mixer. Every other input (on Realtek codecs the
+            // analog loopback mixer that collects the mic and line-in jacks) is muted, so jack
+            // noise cannot reach the output whatever state the firmware left it in.
             uint32_t gain = ampOffset(codec, via, false);
-            sendVerb16(codec->address, via->node, hda::kVerbSetAmpGainMute,
-                       hda::kAmpInput | hda::kAmpLeft | hda::kAmpRight |
-                       (static_cast<uint32_t>(path.viaConnection) << 8) | gain);
+            uint32_t inputs = via->numConnections ? via->numConnections : 1u;
+            if (inputs > 16) inputs = 16;   // the amp index field is 4 bits
+            for (uint32_t index = 0; index < inputs; index++) {
+                bool used = index == path.viaConnection;
+                for (uint32_t other = 0; other < 3 && !used; other++) {   // another output on the same mixer
+                    used = outputPathValid[other] && outputPaths[other].codec == path.codec &&
+                           outputPaths[other].via == path.via && outputPaths[other].viaConnection == index;
+                }
+                sendVerb16(codec->address, via->node, hda::kVerbSetAmpGainMute,
+                           hda::kAmpInput | hda::kAmpLeft | hda::kAmpRight | (index << 8) |
+                           (used ? gain : 0x80u));   // bit 7 = mute
+            }
         }
         unmuteOutputAmp(codec, via);
     }
@@ -1211,14 +1231,60 @@ int IOAudioHDAController::autoOutput() const {
     return -1;
 }
 
+void IOAudioHDAController::setOutputPin(int index, bool on) {
+    const hda::OutputPath &path = outputPaths[index];
+    uint32_t control = on ? (hda::kPinControlOut | (index == 1 ? hda::kPinControlHP : 0)) : 0;
+    sendVerb(path.codec, path.pin, hda::kVerbSetPinControl, control, nullptr);
+
+    // The internal speaker amplifier (EAPD, often a class-D amp inside the codec) is powered
+    // only while the speakers play: left on behind headphones, it adds noise to their output.
+    if (index != 0) return;
+    const hda::Codec *codec = findCodec(path.codec);
+    const hda::Widget *pin = codec ? findWidget(codec, path.pin) : nullptr;
+    if (pin && (pin->pinCaps & hda::kPinCapsEAPD)) {
+        sendVerb(path.codec, path.pin, hda::kVerbSetEAPD, on ? hda::kEAPDEnable : 0, nullptr);
+    }
+}
+
+void IOAudioHDAController::disableUnusedPins() {
+    // Pins on no path are turned off (no output, no input, no microphone bias voltage), so
+    // an open jack or a powered bias line cannot add noise. Jack sensing keeps working.
+    char list[160] = "";
+    for (uint32_t c = 0; c < numCodecs; c++) {
+        const hda::Codec *codec = codecs[c];
+        if (!codec) continue;
+        bool usedCodec = (inputPathValid && inputPath.codec == codec->address);
+        for (int i = 0; i < 3; i++) {
+            if (outputPathValid[i] && outputPaths[i].codec == codec->address) usedCodec = true;
+        }
+        if (!usedCodec) continue;   // codecs we do not drive (HDMI) are left alone
+
+        for (uint32_t w = 0; w < codec->numWidgets; w++) {
+            const hda::Widget &pin = codec->widgets[w];
+            if (pin.type != hda::kWidgetPin) continue;
+            bool used = false;
+            for (int i = 0; i < 3 && !used; i++) {
+                used = outputPathValid[i] && outputPaths[i].codec == codec->address && outputPaths[i].pin == pin.node;
+            }
+            if (inputPathValid && inputPath.codec == codec->address && inputPath.pin == pin.node) used = true;
+            if (micSwitch && micJackPath.codec == codec->address && micJackPath.pin == pin.node) used = true;
+            if (used) continue;
+
+            sendVerb(codec->address, pin.node, hda::kVerbSetPinControl, 0, nullptr);
+            char item[8];
+            snprintf(item, sizeof(item), "%s0x%02x", list[0] ? " " : "", pin.node);
+            strlcat(list, item, sizeof(list));
+        }
+    }
+    setProperty("IOAudioHDAUnusedPinsOff", list[0] ? list : "none");
+    LOG("unused pins off: %s", list[0] ? list : "none");
+}
+
 void IOAudioHDAController::applyOutputRoute(int index) {
     if (index < 0 || index > 2 || !outputPathValid[index]) return;
     // Only the selected output plays; the other output pins are turned off.
     for (int i = 0; i < 3; i++) {
-        if (!outputPathValid[i]) continue;
-        uint32_t control = 0;
-        if (i == index) control = hda::kPinControlOut | (i == 1 ? hda::kPinControlHP : 0);
-        sendVerb(outputPaths[i].codec, outputPaths[i].pin, hda::kVerbSetPinControl, control, nullptr);
+        if (outputPathValid[i]) setOutputPin(i, i == index);
     }
     activeOutput = index;
     static const char *const names[3] = { "internal speakers", "headphones", "line out" };
@@ -1235,8 +1301,7 @@ void IOAudioHDAController::applySplitRoute() {
         if (!outputPathValid[i]) continue;
         bool on = dacShared(i) ? (dacUser[i] == i) : true;
         if (i == 0 && headphonesIn) on = false;
-        uint32_t control = on ? (hda::kPinControlOut | (i == 1 ? hda::kPinControlHP : 0)) : 0;
-        sendVerb(outputPaths[i].codec, outputPaths[i].pin, hda::kVerbSetPinControl, control, nullptr);
+        setOutputPin(i, on);
         if (on) {
             if (active[0]) strlcat(active, " + ", sizeof(active));
             strlcat(active, outputName(i), sizeof(active));
@@ -1488,6 +1553,7 @@ void IOAudioHDAController::restoreAfterWake() {
         setupInput(hda::kFormat48k16Stereo);
         setupMicJack();
     }
+    disableUnusedPins();
 
     // Levels chosen by the user, then the jack routing (re-read from scratch).
     if (splitOutputs) {
@@ -1524,14 +1590,17 @@ bool IOAudioHDAController::startFamilyWait() {
         return false;
     }
     LOG("waiting for macOS IOAudioFamily");
-    familyTimer->setTimeoutMS(100);
+    familyTimer->setTimeoutMS(1000);
     return true;
 }
 
 void IOAudioHDAController::requestFamilyLoad(thread_call_param_t owner, thread_call_param_t) {
     IOAudioHDAController *self = static_cast<IOAudioHDAController *>(owner);
     OSReturn result = OSKextLoadKextWithIdentifier("com.apple.iokit.IOAudioFamily");
-    IOLog("IOAudioHDA: load request for com.apple.iokit.IOAudioFamily: 0x%x\n", result);
+    if (result != self->familyLoadResult) {   // log only when the answer changes
+        IOLog("IOAudioHDA: load request for com.apple.iokit.IOAudioFamily: 0x%x\n", result);
+    }
+    self->familyLoadResult = result;
     self->release();                     // taken when the request was queued
 }
 
@@ -1543,7 +1612,7 @@ void IOAudioHDAController::familyTimerFired(OSObject *owner, IOTimerEventSource 
     int graft = self->graftAppleFamily();
     if (graft > 0) {
         self->setProperty("IOAudioHDAFamily", "macOS IOAudioFamily (grafted)");
-        self->createAudioDevices();
+        if (self->startHardware()) self->createAudioDevices();
         return;                          // done, the timer is not armed again
     }
     if (graft < 0) {
@@ -1552,15 +1621,20 @@ void IOAudioHDAController::familyTimerFired(OSObject *owner, IOTimerEventSource 
         return;
     }
 
-    // Not loaded yet: ask the kernel for it after 2 s, then every 5 s.
-    if (self->familyLoadCall && (self->familyWaitTicks == 20 || (self->familyWaitTicks > 20 && self->familyWaitTicks % 50 == 0))) {
+    // Not loaded yet (one tick = 1 s): ask the kernel for it once after 2 s. Before macOS has mounted its boot
+    // volume, the answer is kOSKextReturnDeferred: the request is queued until the kext daemon
+    // runs, so asking again is useless. A queued request is only renewed every 60 s, a failed
+    // one every 30 s, which keeps the kernel quiet while it is still looking for its root device.
+    if (self->familyLoadCall && self->familyWaitTicks >= self->familyNextRequest) {
+        self->familyNextRequest = self->familyWaitTicks +
+            (self->familyLoadResult == kOSKextReturnDeferred || self->familyWaitTicks == 2 ? 60u : 30u);
         self->retain();
         if (thread_call_enter(self->familyLoadCall)) self->release();   // already queued
     }
-    if (self->familyWaitTicks % 100 == 0) {
-        LOG("still waiting for macOS IOAudioFamily (%u s)", self->familyWaitTicks / 10);
+    if (self->familyWaitTicks % 60 == 0) {
+        LOG("still waiting for macOS IOAudioFamily (%u s)", self->familyWaitTicks);
     }
-    sender->setTimeoutMS(100);
+    sender->setTimeoutMS(1000);   // one check per second
 }
 
 // Returns 1 when grafted, 0 when macOS's IOAudioFamily is not loaded yet, -1 when refused.
@@ -1589,18 +1663,30 @@ int IOAudioHDAController::graftAppleFamily() {
         if (!apple[i]) return 0;                         // macOS IOAudioFamily not loaded yet
     }
 
+    // The graft is global (the classes are shared by every IOAudioHDA controller, such as the
+    // analog controller and the HDMI one): the first controller does it, and it is done once.
+    static volatile UInt32 sGraftBusy = 0;
+    static bool sGrafted = false;
+    if (!OSCompareAndSwap(0, 1, &sGraftBusy)) return 0;   // another controller is grafting: next tick
+    if (sGrafted) {
+        OSCompareAndSwap(1, 0, &sGraftBusy);
+        return 1;
+    }
+
     // Check everything before changing anything: same parent class as ours, and the parent
     // pointer found where OSMetaClass keeps it (after the vtable and the reserved pointer).
     const OSMetaClass **links[count] {};
     for (size_t i = 0; i < count; i++) {
         if (apple[i] == ours[i] || apple[i]->getSuperClass() != ours[i]->getSuperClass()) {
             LOG("graft refused: %s does not have the expected parent class", appleNames[i]);
+            OSCompareAndSwap(1, 0, &sGraftBusy);
             return -1;
         }
         links[i] = reinterpret_cast<const OSMetaClass **>(
             reinterpret_cast<uintptr_t>(ours[i]) + 2 * sizeof(void *));
         if (*links[i] != ours[i]->getSuperClass()) {
             LOG("graft refused: unexpected OSMetaClass layout");
+            OSCompareAndSwap(1, 0, &sGraftBusy);
             return -1;
         }
     }
@@ -1610,6 +1696,8 @@ int IOAudioHDAController::graftAppleFamily() {
         if (ours[i]->getInstanceCount() > 0) apple[i]->instanceConstructed();
         *links[i] = apple[i];
     }
-    LOG("grafted onto macOS IOAudioFamily after %u ms", familyWaitTicks * 100);
+    sGrafted = true;
+    OSCompareAndSwap(1, 0, &sGraftBusy);
+    LOG("grafted onto macOS IOAudioFamily after %u s", familyWaitTicks);
     return 1;
 }
