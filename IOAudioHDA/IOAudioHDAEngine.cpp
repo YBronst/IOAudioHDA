@@ -39,6 +39,8 @@ constexpr uint8_t  kOutputStreamTag    = 1;
 constexpr uint8_t  kInputStreamTag     = 2;
 constexpr uint8_t  kHeadphoneStreamTag = 3;
 constexpr uint8_t  kLineOutStreamTag   = 4;
+constexpr uint8_t  kFirstExtraStreamTag = 5;            // other jacks: 5 to 9 (tags go up to 15)
+static_assert(kFirstExtraStreamTag + hda::kMaxOutputs - hda::kFirstExtraOutput - 1 <= 15, "stream tags are 4 bits");
 constexpr uint64_t kNanosPerSecond  = 1000000000ULL;
 
 struct BDLEntry {
@@ -62,6 +64,7 @@ bool IOAudioHDAEngine::initWithController(IOAudioHDAController *owner, bool isIn
     streamTag = isInput ? kInputStreamTag
               : group == 1 ? kHeadphoneStreamTag
               : group == 2 ? kLineOutStreamTag
+              : group >= hda::kFirstExtraOutput ? static_cast<uint8_t>(kFirstExtraStreamTag + (group - hda::kFirstExtraOutput))
               : kOutputStreamTag;
     return true;
 }

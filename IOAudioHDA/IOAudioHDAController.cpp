@@ -164,6 +164,18 @@ bool IOAudioHDAController::initHardware(IOService *provider) {
     return true;
 }
 
+// Names in the language given by iahda-lang=xx (fr, es, de, pt-BR, zh-Hans...), else English.
+void IOAudioHDAController::chooseLanguage() {
+    char code[16] = "";
+    words = nullptr;
+    if (PE_parse_boot_argn("iahda-lang", code, sizeof(code)) && code[0]) {
+        words = hda::findWords(code);
+        if (!words) LOG("iahda-lang=%s: unknown language, names stay in English", code);
+    }
+    setProperty("IOAudioHDALanguage", lang().code);
+    LOG("names in %s", lang().code);
+}
+
 bool IOAudioHDAController::startHardware() {
     IOService *provider = pciDevice;
     uint16_t vendor = pciDevice->configRead16(kIOPCIConfigVendorID);
@@ -229,43 +241,58 @@ bool IOAudioHDAController::startHardware() {
     setProperty("IOAudioHDACodecs", codecList);
     codecList->release();
 
-    // Look for an analog output: speaker first, then headphones, then line out.
-    hda::OutputPath speaker {}, headphones {}, lineOut {};
-    bool hasSpeaker = false, hasHeadphones = false, hasLineOut = false;
-    for (uint32_t i = 0; i < numCodecs; i++) {
-        if (!hasSpeaker)    hasSpeaker    = findOutputPath(codecs[i], hda::kPinDeviceSpeaker, &speaker);
-        if (!hasHeadphones) hasHeadphones = findOutputPath(codecs[i], hda::kPinDeviceHPOut, &headphones);
-        if (!hasLineOut)    hasLineOut    = findOutputPath(codecs[i], hda::kPinDeviceLineOut, &lineOut);
+    // Outputs: the main ones (speakers, headphones, line out) as before, then the other output
+    // jacks of the same codec (more line outs, S/PDIF), each one with its own audio device.
+    uint32_t outputStreams = (gcap >> 12) & 0xF;
+    const hda::Codec *codecRefs[hda::kMaxCodecs] {};
+    for (uint32_t i = 0; i < numCodecs && i < hda::kMaxCodecs; i++) codecRefs[i] = codecs[i];
+    hda::OutputPlan *plan = IONewZero(hda::OutputPlan, 1);
+    if (!plan) {
+        setState("no-memory");
+        return false;
     }
-    if (hasSpeaker)    publishPath("IOAudioHDASpeakerPath", speaker);
-    if (hasHeadphones) publishPath("IOAudioHDAHeadphonePath", headphones);
-    if (hasLineOut)    publishPath("IOAudioHDALineOutPath", lineOut);
-    outputPaths[0] = speaker;    outputPathValid[0] = hasSpeaker;
-    outputPaths[1] = headphones; outputPathValid[1] = hasHeadphones;
-    outputPaths[2] = lineOut;    outputPathValid[2] = hasLineOut;
-
-    // One audio device per output (test build): headphones get their own DAC when the codec
-    // has one, and every output gets its own stream descriptor.
-    uint32_t outputCount = (hasSpeaker ? 1u : 0u) + (hasHeadphones ? 1u : 0u) + (hasLineOut ? 1u : 0u);
-    if (outputCount >= 2 && ((gcap >> 12) & 0xF) >= outputCount) {
-        if (hasHeadphones && (hasSpeaker || hasLineOut)) {
-            uint32_t mainDAC = hasSpeaker ? speaker.dac : lineOut.dac;
-            const hda::Codec *codec = findCodec(headphones.codec);
-            hda::OutputPath own {};
-            if (codec && findOutputPath(codec, hda::kPinDeviceHPOut, &own, mainDAC)) {
-                outputPaths[1] = own;
-                publishPath("IOAudioHDAHeadphonePath", own);
-                LOG("headphones get their own DAC 0x%02x", own.dac);
-            }
-        }
-        splitOutputs = true;
-        static const int menuOrder[3] = { 2, 0, 1 };   // line out, internal speakers, headphones
-        uint32_t slot = 0;
-        for (int i : menuOrder) {
-            if (outputPathValid[i]) streamSlot[i] = slot++;
-        }
+    chooseLanguage();
+    hda::planOutputs(codecRefs, numCodecs, outputStreams, plan, lang());
+    splitOutputs = plan->split;
+    numMenuOutputs = plan->split ? plan->count : 0;
+    for (int i = 0; i < hda::kMaxOutputs; i++) {
+        outputPaths[i] = plan->path[i];
+        outputPathValid[i] = plan->valid[i];
+        outputKind[i] = plan->kind[i];
+        strlcpy(outputNames[i], plan->name[i], sizeof(outputNames[i]));
+        streamSlot[i] = plan->streamSlot[i];
+        menuOrder[i] = plan->order[i];
     }
+    bool headphonesOwnDAC = plan->headphonesOwnDAC;
+    IODelete(plan, hda::OutputPlan, 1);
 
+    bool hasSpeaker = outputPathValid[hda::kOutputSpeaker];
+    bool hasHeadphones = outputPathValid[hda::kOutputHeadphones];
+    bool hasLineOut = outputPathValid[hda::kOutputLineOut];
+    if (hasSpeaker)    publishPath("IOAudioHDASpeakerPath", outputPaths[hda::kOutputSpeaker]);
+    if (hasHeadphones) publishPath("IOAudioHDAHeadphonePath", outputPaths[hda::kOutputHeadphones]);
+    if (hasLineOut)    publishPath("IOAudioHDALineOutPath", outputPaths[hda::kOutputLineOut]);
+    if (headphonesOwnDAC) LOG("headphones get their own DAC 0x%02x", outputPaths[hda::kOutputHeadphones].dac);
+
+    // The other jacks, one line: "Line Out (Black): codec 0: DAC 0x03 -> 0x0d -> Pin 0x15; ..."
+    char extra[768] = "";
+    for (int i = hda::kFirstExtraOutput; i < hda::kMaxOutputs; i++) {
+        if (!outputPathValid[i]) continue;
+        const hda::OutputPath &p = outputPaths[i];
+        char item[160];
+        if (p.via) {
+            snprintf(item, sizeof(item), "%s%s: codec %u: DAC 0x%02x -> 0x%02x -> Pin 0x%02x",
+                     extra[0] ? "; " : "", outputNames[i], p.codec, p.dac, p.via, p.pin);
+        } else {
+            snprintf(item, sizeof(item), "%s%s: codec %u: DAC 0x%02x -> Pin 0x%02x",
+                     extra[0] ? "; " : "", outputNames[i], p.codec, p.dac, p.pin);
+        }
+        strlcat(extra, item, sizeof(extra));
+    }
+    if (extra[0]) {
+        setProperty("IOAudioHDAExtraOutputs", extra);
+        LOG("IOAudioHDAExtraOutputs %s", extra);
+    }
 
     for (int pass = 0; pass < 3 && !inputPathValid; pass++) {
         for (uint32_t i = 0; i < numCodecs && !inputPathValid; i++) {
@@ -291,7 +318,6 @@ bool IOAudioHDAController::startHardware() {
     }
 
     uint32_t inputStreams = (gcap >> 8) & 0xF;
-    uint32_t outputStreams = (gcap >> 12) & 0xF;
     if (!outputStreams) {
         LOG("controller has no output stream");
         setState("no-output-stream");
@@ -306,7 +332,7 @@ bool IOAudioHDAController::startHardware() {
     setupOutputs(hda::kFormat48k16Stereo);
 
     // Which output jacks can report a plug, then enable one output only (speakers first).
-    for (uint32_t i = 0; i < 3; i++) {
+    for (int i = 0; i < hda::kMaxOutputs; i++) {
         if (!outputPathValid[i]) continue;
         const hda::Codec *codec = findCodec(outputPaths[i].codec);
         const hda::Widget *pin = codec ? findWidget(codec, outputPaths[i].pin) : nullptr;
@@ -321,13 +347,12 @@ bool IOAudioHDAController::startHardware() {
 
 bool IOAudioHDAController::createAudioDevices() {
     if (splitOutputs) {
-        // One engine per output, created in menu order: line out, internal speakers, headphones.
-        // When the headphone jack reports plugs, the Headphones device is only added while
-        // headphones are plugged in (see syncHeadphoneDevice).
-        hotplugHeadphones = outputPathValid[1] && outputPresence[1] &&
-                            (outputPathValid[0] || outputPathValid[2]);
-        static const int menuOrder[3] = { 2, 0, 1 };
-        for (int i : menuOrder) {
+        // One engine per output, created in menu order: line out, the other jacks, internal
+        // speakers, headphones. When the headphone jack reports plugs, the Headphones device is
+        // only added while headphones are plugged in (see syncHeadphoneDevice).
+        hotplugHeadphones = outputPathValid[1] && outputPresence[1] && numMenuOutputs >= 2;
+        for (int k = 0; k < numMenuOutputs; k++) {
+            int i = menuOrder[k];
             if (!outputPathValid[i]) continue;
             if (i == 1 && hotplugHeadphones) continue;
             IOAudioHDAEngine *outputEngine = new IOAudioHDAEngine;
@@ -402,7 +427,7 @@ void IOAudioHDAController::stop(IOService *provider) {
 void IOAudioHDAController::free() {
     OSSafeReleaseNULL(engine);
     OSSafeReleaseNULL(inputEngine);
-    for (uint32_t i = 0; i < 3; i++) OSSafeReleaseNULL(groupEngine[i]);
+    for (int i = 0; i < hda::kMaxOutputs; i++) OSSafeReleaseNULL(groupEngine[i]);
     OSSafeReleaseNULL(jackTimer);
     OSSafeReleaseNULL(familyTimer);
     if (familyLoadCall) {
@@ -693,47 +718,6 @@ void IOAudioHDAController::readConnections(hda::Codec *codec, hda::Widget *widge
 
 // MARK: - Output path
 
-const hda::Widget *IOAudioHDAController::findWidget(const hda::Codec *codec, uint32_t node) const {
-    for (uint32_t i = 0; i < codec->numWidgets; i++) {
-        if (codec->widgets[i].node == node) return &codec->widgets[i];
-    }
-    return nullptr;
-}
-
-bool IOAudioHDAController::isAnalogDAC(const hda::Widget *widget) const {
-    return widget && widget->type == hda::kWidgetAudioOut && !(widget->caps & hda::kWidgetCapsDigital);
-}
-
-bool IOAudioHDAController::findOutputPath(const hda::Codec *codec, uint32_t device,
-                                          hda::OutputPath *path, uint32_t excludeDAC) const {
-    for (uint32_t i = 0; i < codec->numWidgets; i++) {
-        const hda::Widget *pin = &codec->widgets[i];
-        if (pin->type != hda::kWidgetPin) continue;
-        if (!(pin->pinCaps & hda::kPinCapsOutput)) continue;
-        if (hda::pinConnectivity(pin->config) == hda::kPinConnectivityNone) continue;
-        if (hda::pinDevice(pin->config) != device) continue;
-
-        for (uint32_t c = 0; c < pin->numConnections; c++) {
-            const hda::Widget *target = findWidget(codec, pin->connections[c]);
-            if (isAnalogDAC(target) && target->node != excludeDAC) {
-                *path = { codec->address, target->node, 0, pin->node, static_cast<uint8_t>(c), 0 };
-                return true;
-            }
-            if (target && (target->type == hda::kWidgetSelector || target->type == hda::kWidgetMixer)) {
-                for (uint32_t v = 0; v < target->numConnections; v++) {
-                    const hda::Widget *dac = findWidget(codec, target->connections[v]);
-                    if (isAnalogDAC(dac) && dac->node != excludeDAC) {
-                        *path = { codec->address, dac->node, target->node, pin->node,
-                                  static_cast<uint8_t>(c), static_cast<uint8_t>(v) };
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    return false;
-}
-
 void IOAudioHDAController::publishPath(const char *key, const hda::OutputPath &path) {
     char text[96];
     if (path.via) {
@@ -790,7 +774,7 @@ void IOAudioHDAController::unmuteOutputAmp(const hda::Codec *codec, const hda::W
     }
 }
 
-void IOAudioHDAController::configurePath(const hda::OutputPath &path, uint16_t format, bool headphones) {
+void IOAudioHDAController::configurePath(const hda::OutputPath &path, uint16_t format, bool headphones, bool digital) {
     const hda::Codec *codec = findCodec(path.codec);
     if (!codec) return;
     const hda::Widget *dac = findWidget(codec, path.dac);
@@ -805,6 +789,10 @@ void IOAudioHDAController::configurePath(const hda::OutputPath &path, uint16_t f
     // Converter format; the stream tag is attached only while the engine runs.
     sendVerb16(codec->address, dac->node, hda::kVerbSetConverterFormat, format);
     sendVerb(codec->address, dac->node, hda::kVerbSetStreamChannel, 0, nullptr);
+    if (digital) {
+        // S/PDIF: the digital converter sends nothing until its digital output is enabled.
+        sendVerb(codec->address, dac->node, hda::kVerbSetDigiConvert1, hda::kDigiConvertEnable, nullptr);
+    }
     unmuteOutputAmp(codec, dac);
 
     if (via) {
@@ -819,7 +807,7 @@ void IOAudioHDAController::configurePath(const hda::OutputPath &path, uint16_t f
             if (inputs > 16) inputs = 16;   // the amp index field is 4 bits
             for (uint32_t index = 0; index < inputs; index++) {
                 bool used = index == path.viaConnection;
-                for (uint32_t other = 0; other < 3 && !used; other++) {   // another output on the same mixer
+                for (int other = 0; other < hda::kMaxOutputs && !used; other++) {   // another output on the same mixer
                     used = outputPathValid[other] && outputPaths[other].codec == path.codec &&
                            outputPaths[other].via == path.via && outputPaths[other].viaConnection == index;
                 }
@@ -842,7 +830,7 @@ void IOAudioHDAController::configurePath(const hda::OutputPath &path, uint16_t f
     }
 
     LOG("path ready: codec %u DAC 0x%02x -> Pin 0x%02x%s", path.codec, path.dac, path.pin,
-        headphones ? " (headphones)" : "");
+        headphones ? " (headphones)" : digital ? " (digital)" : "");
 }
 
 void IOAudioHDAController::addVolumeNode(const hda::OutputPath &path, int group) {
@@ -873,16 +861,22 @@ void IOAudioHDAController::addVolumeNode(const hda::OutputPath &path, int group)
         }
         volumeNodes[group][numVolumeNodes[group]++] = { path.codec, node, false, 0 };
         if (numVolumeNodes[group] == 1) {
-            publishVolume(group == 1 ? "IOAudioHDAHeadphoneVolume" : group == 2 ? "IOAudioHDALineOutVolume"
-                                                                                : "IOAudioHDAOutputVolume",
-                          path.codec, node, caps);
+            char key[48];
+            if (group >= hda::kFirstExtraOutput) {
+                snprintf(key, sizeof(key), "IOAudioHDAOutput%dVolume", group);
+            } else {
+                strlcpy(key, group == 1 ? "IOAudioHDAHeadphoneVolume" : group == 2 ? "IOAudioHDALineOutVolume"
+                                                                                   : "IOAudioHDAOutputVolume",
+                        sizeof(key));
+            }
+            publishVolume(key, path.codec, node, caps);
         }
         return;
     }
 }
 
 void IOAudioHDAController::setupOutputs(uint16_t format) {
-    for (uint32_t i = 0; i < 3; i++) {
+    for (int i = 0; i < hda::kMaxOutputs; i++) {
         if (!outputPathValid[i]) continue;
         const hda::Codec *codec = findCodec(outputPaths[i].codec);
         if (!codec) continue;
@@ -892,10 +886,10 @@ void IOAudioHDAController::setupOutputs(uint16_t format) {
         IOSleep(10);
         break;
     }
-    for (uint32_t i = 0; i < 3; i++) {
+    for (int i = 0; i < hda::kMaxOutputs; i++) {
         if (!outputPathValid[i]) continue;
-        configurePath(outputPaths[i], format, i == 1);
-        addVolumeNode(outputPaths[i], groupOf(static_cast<int>(i)));
+        configurePath(outputPaths[i], format, i == hda::kOutputHeadphones, outputKind[i] == hda::kKindDigital);
+        addVolumeNode(outputPaths[i], groupOf(i));
     }
 }
 
@@ -943,15 +937,12 @@ void IOAudioHDAController::setVolume(bool input, int group, uint32_t gain, bool 
 
 const char *IOAudioHDAController::outputName(int group) const {
     if (!splitOutputs) return "IOAudioHDA Output";
-    switch (group) {
-        case 1:  return "Headphones";
-        case 2:  return "Line Out";
-        default: return "Internal Speakers";
-    }
+    if (group < 0 || group >= hda::kMaxOutputs || !outputNames[group][0]) return "IOAudioHDA Output";
+    return outputNames[group];
 }
 
 bool IOAudioHDAController::dacShared(int index) const {
-    for (int h = 0; h < 3; h++) {
+    for (int h = 0; h < hda::kMaxOutputs; h++) {
         if (h != index && outputPathValid[h] && sameDAC(h, index)) return true;
     }
     return false;
@@ -967,15 +958,15 @@ void IOAudioHDAController::startConverters(bool input, int group, uint8_t stream
         // This device takes its DAC (possibly shared): attach it to our stream, then only its pin plays.
         if (!outputPathValid[group]) return;
         sendVerb(outputPaths[group].codec, outputPaths[group].dac, hda::kVerbSetStreamChannel, payload, nullptr);
-        for (int h = 0; h < 3; h++) {
+        for (int h = 0; h < hda::kMaxOutputs; h++) {
             if (outputPathValid[h] && sameDAC(h, group)) dacUser[h] = group;
         }
         applySplitRoute();
         return;
     }
-    uint32_t done[3] = {};
+    uint32_t done[hda::kMaxOutputs] = {};
     uint32_t count = 0;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < hda::kMaxOutputs; i++) {
         if (!outputPathValid[i] || groupOf(i) != group) continue;
         uint32_t key = (static_cast<uint32_t>(outputPaths[i].codec) << 8) | outputPaths[i].dac;
         bool seen = false;
@@ -996,12 +987,12 @@ void IOAudioHDAController::stopConverters(bool input, int group) {
         // Release the DAC only if this device still owns it (another one may have taken it).
         if (!outputPathValid[group] || dacUser[group] != group) return;
         sendVerb(outputPaths[group].codec, outputPaths[group].dac, hda::kVerbSetStreamChannel, 0, nullptr);
-        for (int h = 0; h < 3; h++) {
+        for (int h = 0; h < hda::kMaxOutputs; h++) {
             if (outputPathValid[h] && sameDAC(h, group)) dacUser[h] = -1;
         }
         return;
     }
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < hda::kMaxOutputs; i++) {
         if (!outputPathValid[i] || groupOf(i) != group) continue;
         sendVerb(outputPaths[i].codec, outputPaths[i].dac, hda::kVerbSetStreamChannel, 0, nullptr);
     }
@@ -1212,12 +1203,13 @@ bool IOAudioHDAController::readPresence(uint32_t codecAddress, uint32_t node) {
     return (sense & hda::kPinSensePresence) != 0;
 }
 
-SInt32 IOAudioHDAController::outputSourceValue(int index) {
-    switch (index) {
-        case 0:  return kIOAudioSelectorControlSelectionValueInternalSpeaker;
-        case 1:  return kIOAudioSelectorControlSelectionValueHeadphones;
-        case 2:  return kIOAudioSelectorControlSelectionValueLine;
-        default: return kIOAudioSelectorControlSelectionValueNone;
+SInt32 IOAudioHDAController::outputSourceValue(int index) const {
+    if (index < 0 || index >= hda::kMaxOutputs) return kIOAudioSelectorControlSelectionValueNone;
+    switch (outputKind[index]) {
+        case hda::kKindSpeaker:    return kIOAudioSelectorControlSelectionValueInternalSpeaker;
+        case hda::kKindHeadphones: return kIOAudioSelectorControlSelectionValueHeadphones;
+        case hda::kKindDigital:    return kIOAudioSelectorControlSelectionValueSPDIF;
+        default:                   return kIOAudioSelectorControlSelectionValueLine;
     }
 }
 
@@ -1254,7 +1246,7 @@ void IOAudioHDAController::disableUnusedPins() {
         const hda::Codec *codec = codecs[c];
         if (!codec) continue;
         bool usedCodec = (inputPathValid && inputPath.codec == codec->address);
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < hda::kMaxOutputs; i++) {
             if (outputPathValid[i] && outputPaths[i].codec == codec->address) usedCodec = true;
         }
         if (!usedCodec) continue;   // codecs we do not drive (HDMI) are left alone
@@ -1263,7 +1255,7 @@ void IOAudioHDAController::disableUnusedPins() {
             const hda::Widget &pin = codec->widgets[w];
             if (pin.type != hda::kWidgetPin) continue;
             bool used = false;
-            for (int i = 0; i < 3 && !used; i++) {
+            for (int i = 0; i < hda::kMaxOutputs && !used; i++) {
                 used = outputPathValid[i] && outputPaths[i].codec == codec->address && outputPaths[i].pin == pin.node;
             }
             if (inputPathValid && inputPath.codec == codec->address && inputPath.pin == pin.node) used = true;
@@ -1283,7 +1275,7 @@ void IOAudioHDAController::disableUnusedPins() {
 void IOAudioHDAController::applyOutputRoute(int index) {
     if (index < 0 || index > 2 || !outputPathValid[index]) return;
     // Only the selected output plays; the other output pins are turned off.
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < hda::kMaxOutputs; i++) {
         if (outputPathValid[i]) setOutputPin(i, i == index);
     }
     activeOutput = index;
@@ -1296,8 +1288,8 @@ void IOAudioHDAController::applySplitRoute() {
     // One device per output. A pin plays when its device owns the DAC (or the DAC is its own);
     // the internal speakers stay quiet while headphones are plugged in.
     bool headphonesIn = outputPathValid[1] && outputPresence[1] && outputPlugged[1];
-    char active[64] = "";
-    for (int i = 0; i < 3; i++) {
+    char active[512] = "";
+    for (int i = 0; i < hda::kMaxOutputs; i++) {
         if (!outputPathValid[i]) continue;
         bool on = dacShared(i) ? (dacUser[i] == i) : true;
         if (i == 0 && headphonesIn) on = false;
@@ -1333,8 +1325,8 @@ uint32_t IOAudioHDAController::dataSources(bool input, SInt32 *values, const cha
     uint32_t count = 0;
     if (input) {
         if (micSwitch && max >= 2) {
-            values[0] = kIOAudioSelectorControlSelectionValueInternalMicrophone; names[0] = "Internal Microphone";
-            values[1] = kIOAudioSelectorControlSelectionValueExternalMicrophone; names[1] = "External Microphone";
+            values[0] = kIOAudioSelectorControlSelectionValueInternalMicrophone; names[0] = lang().internalMic;
+            values[1] = kIOAudioSelectorControlSelectionValueExternalMicrophone; names[1] = lang().externalMic;
             return 2;
         }
         // One input only: a single source that names it (Sound settings show this name).
@@ -1346,7 +1338,7 @@ uint32_t IOAudioHDAController::dataSources(bool input, SInt32 *values, const cha
 
     // Menu order: line out, internal speakers, headphones.
     static const int order[3] = { 2, 0, 1 };
-    static const char *const labels[3] = { "Internal Speakers", "Headphones", "Line Out" };
+    const char *const labels[3] = { lang().speakers, lang().headphones, lang().lineOut };
     for (int i : order) {
         if (!outputPathValid[i] || count >= max) continue;
         values[count] = outputSourceValue(i);
@@ -1357,19 +1349,19 @@ uint32_t IOAudioHDAController::dataSources(bool input, SInt32 *values, const cha
 }
 
 bool IOAudioHDAController::outputSource(int group, SInt32 *value, const char **name) const {
-    if (!splitOutputs || group < 0 || group > 2 || !outputPathValid[group]) return false;
+    if (!splitOutputs || group < 0 || group >= hda::kMaxOutputs || !outputPathValid[group]) return false;
     *value = outputSourceValue(group);
     *name = outputName(group);
     return true;
 }
 
 UInt32 IOAudioHDAController::outputTerminalType(int group) const {
-    if (!splitOutputs) return 0;
-    switch (group) {
-        case 0:  return OUTPUT_SPEAKER;
-        case 1:  return OUTPUT_HEADPHONES;
-        case 2:  return EXTERNAL_LINE_CONNECTOR;
-        default: return 0;
+    if (!splitOutputs || group < 0 || group >= hda::kMaxOutputs || !outputPathValid[group]) return 0;
+    switch (outputKind[group]) {
+        case hda::kKindSpeaker:    return OUTPUT_SPEAKER;
+        case hda::kKindHeadphones: return OUTPUT_HEADPHONES;
+        case hda::kKindDigital:    return EXTERNAL_SPDIF_INTERFACE;
+        default:                   return EXTERNAL_LINE_CONNECTOR;
     }
 }
 
@@ -1377,14 +1369,14 @@ SInt32 IOAudioHDAController::inputSourceValue(const char **name) const {
     const hda::Codec *codec = findCodec(inputPath.codec);
     const hda::Widget *pin = codec ? findWidget(codec, inputPath.pin) : nullptr;
     if (pin && hda::pinDevice(pin->config) == hda::kPinDeviceLineIn) {
-        *name = "Line In";
+        *name = lang().lineIn;
         return kIOAudioSelectorControlSelectionValueLine;
     }
     if (pin && hda::pinConnectivity(pin->config) == hda::kPinConnectivityJack) {
-        *name = "External Microphone";
+        *name = lang().externalMic;
         return kIOAudioSelectorControlSelectionValueExternalMicrophone;
     }
-    *name = "Internal Microphone";
+    *name = lang().internalMic;
     return kIOAudioSelectorControlSelectionValueInternalMicrophone;
 }
 
@@ -1407,7 +1399,7 @@ void IOAudioHDAController::selectDataSource(bool input, SInt32 value) {
         return;
     }
     if (splitOutputs) return;     // one source per device: nothing to switch
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < hda::kMaxOutputs; i++) {
         if (outputPathValid[i] && outputSourceValue(i) == value) {
             applyOutputRoute(i);
             return;
@@ -1546,7 +1538,7 @@ void IOAudioHDAController::restoreAfterWake() {
 
     // Same codec setup as at start; the widget graph and paths found at start are reused.
     setupOutputs(hda::kFormat48k16Stereo);
-    for (int i = 0; i < 3; i++) dacUser[i] = -1;   // the engines re-attach when they resume
+    for (int i = 0; i < hda::kMaxOutputs; i++) dacUser[i] = -1;   // the engines re-attach when they resume
     if (splitOutputs) applySplitRoute();
     else              applyOutputRoute(activeOutput);
     if (inputEngine) {
@@ -1557,7 +1549,7 @@ void IOAudioHDAController::restoreAfterWake() {
 
     // Levels chosen by the user, then the jack routing (re-read from scratch).
     if (splitOutputs) {
-        for (int i = 0; i < 3; i++) if (groupEngine[i]) groupEngine[i]->restoreLevels();
+        for (int i = 0; i < hda::kMaxOutputs; i++) if (groupEngine[i]) groupEngine[i]->restoreLevels();
     } else {
         engine->restoreLevels();
     }

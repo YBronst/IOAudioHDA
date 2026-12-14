@@ -47,7 +47,7 @@ public:
 private:
     IOAudioHDAController *controller {nullptr};
     bool input {false};
-    int group {0};                // output group: 0 = speakers / line out, 1 = headphones
+    int group {0};                // output group: 0 speakers, 1 headphones, 2 line out, 3+ other jacks
     uint8_t streamTag {1};
     IOTimerEventSource *timer {nullptr};
     IOBufferMemoryDescriptor *dmaBuffer {nullptr};  // BDL page + sample buffer

@@ -68,6 +68,8 @@ The trade-off: a hand-made AppleALC layout can include fixes for one specific ma
 
 - **Playback** through the controller's DMA output streams, 48 kHz, 16-bit, stereo
 - **One device per output**: Line Out, Internal Speakers and Headphones each appear in the Sound settings with their own name, type and volume
+- **Every output jack**: desktop boards with several rear outputs get one device per jack, named by the jack colour the firmware declares (**Line Out (Green)**, **Line Out (Black)**, **Line Out (Orange)**), plus **Digital Out** for the S/PDIF optical output. Each jack has its own converter, so they never change what the others play
+- **Names in your language**: with the `iahda-lang` boot argument, the outputs and inputs are named in one of 27 languages
 - **Headphones appear when plugged in**: the Headphones device is added when headphones are plugged in and removed when they are unplugged. The internal speakers turn off while headphones are in, and macOS shows the headphone icon
 - **Hardware volume and mute** on the codec amplifiers, with the real dB range read from the codec
 - **Built-in microphone** with an input level control, shown as **Internal Microphone**
@@ -118,6 +120,9 @@ AppleALC, VoodooHDA, SimpleHDA, HDAUniversal or an AppleHDA root patch. IOAudioH
 | Argument | Effect |
 | :--- | :--- |
 | `-iahdaoff` | Disables IOAudioHDA |
+| `iahda-lang=xx` | Names the outputs and inputs in this language instead of English, for example `iahda-lang=fr` |
+
+The kernel cannot know the language of your macOS session, so the language is chosen with this boot argument. Codes: `ar` `cs` `da` `de` `el` `en` `es` `fi` `fr` `he` `hu` `it` `ja` `ko` `nb` `nl` `pl` `pt-BR` `pt-PT` `ro` `ru` `sk` `sv` `tr` `uk` `zh-Hans` `zh-Hant`. Without the argument, or with an unknown code, the names stay in English.
 
 ## Diagnostics
 
@@ -132,6 +137,8 @@ ioreg -l | grep -i "IOAudioHDA"
 | `IOAudioHDAController` | PCI IDs, capabilities and number of streams |
 | `IOAudioHDACodecs` | Every codec with its function groups and widget graph |
 | `IOAudioHDASpeakerPath`, `IOAudioHDAHeadphonePath`, `IOAudioHDALineOutPath` | Output paths in use |
+| `IOAudioHDAExtraOutputs` | The other output jacks (more line outs, S/PDIF), each with its name and path |
+| `IOAudioHDALanguage` | Language of the names (`iahda-lang`) |
 | `IOAudioHDAMicPath`, `IOAudioHDAMicJackPath` | Input paths in use |
 | `IOAudioHDAMicBoost` | Boost applied to a built-in digital microphone |
 | `IOAudioHDAOutputVolume`, `IOAudioHDAInputVolume` | Amplifier used for the level and its range |
@@ -171,6 +178,8 @@ IOAudioHDA/
 │   ├── IOAudioHDAController   PCI controller, codec graph, paths, jacks, IOAudioFamily graft
 │   ├── IOAudioHDAEngine       DMA streams, volume, data sources
 │   ├── HDARegisters.hpp       HDA registers, verbs and parameters
+│   ├── HDAOutputPlan.hpp      Which output jacks get a device, with which converter
+│   ├── HDAStrings.hpp         Output and input names in 27 languages
 │   └── IOAudioFamilyCompat.h  Gives the built-in IOAudioFamily classes their own names,
 │                              and lets IOAudioFamily build for macOS 11 to 27
 ├── IOAudioFamily/          Apple IOAudioFamily 740.1, unmodified (APSL 2.0)

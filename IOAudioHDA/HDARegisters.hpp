@@ -74,6 +74,8 @@ constexpr uint32_t kVerbSetPowerState    = 0x705;
 constexpr uint32_t kVerbSetStreamChannel = 0x706;
 constexpr uint32_t kVerbSetPinControl    = 0x707;
 constexpr uint32_t kVerbSetEAPD          = 0x70C;
+constexpr uint32_t kVerbSetDigiConvert1  = 0x70D;   // digital converter control, low byte
+constexpr uint8_t  kDigiConvertEnable    = 0x01;    // DigEn: S/PDIF output on
 
 // Verbs (4-bit verb, 16-bit payload)
 constexpr uint32_t kVerbSetConverterFormat = 0x2;

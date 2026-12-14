@@ -16,7 +16,7 @@
 #define IOAudioHDA_IOAudioHDAController_hpp
 
 #include "IOAudioDevice.h"
-#include "HDARegisters.hpp"
+#include "HDAOutputPlan.hpp"
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/pci/IOPCIDevice.h>
@@ -26,51 +26,8 @@
 
 class IOAudioHDAEngine;
 
-namespace hda {
+static_assert(hda::kMaxOutputs == 8, "dacUser has one initial value per output");
 
-constexpr uint32_t kMaxCodecs      = 4;
-constexpr uint32_t kMaxWidgets     = 128;
-constexpr uint32_t kMaxConnections = 32;
-
-struct Widget {
-    uint8_t  node;
-    uint8_t  type;
-    uint8_t  numConnections;
-    uint32_t caps;
-    uint32_t pinCaps;
-    uint32_t config;
-    uint8_t  connections[kMaxConnections];
-};
-
-struct Codec {
-    uint8_t  address;
-    uint8_t  audioGroup;      // audio function group node, 0 if none
-    uint8_t  firstNode;
-    uint8_t  numWidgets;
-    uint32_t vendorID;
-    uint32_t subsystemID;
-    Widget   widgets[kMaxWidgets];
-};
-
-struct InputPath {
-    uint8_t codec;
-    uint8_t adc;
-    uint8_t via;              // selector or mixer between pin and ADC, 0 if direct
-    uint8_t pin;
-    uint8_t adcConnection;    // index of the via (or pin) in the ADC connection list
-    uint8_t viaConnection;    // index of the pin in the via connection list
-};
-
-struct OutputPath {
-    uint8_t codec;
-    uint8_t dac;
-    uint8_t via;              // selector or mixer between DAC and pin, 0 if direct
-    uint8_t pin;
-    uint8_t pinConnection;    // index of the DAC (or via) in the pin connection list
-    uint8_t viaConnection;    // index of the DAC in the via connection list
-};
-
-} // namespace hda
 
 class IOAudioHDAController : public IOAudioDevice {
     OSDeclareDefaultStructors(IOAudioHDAController)
@@ -89,8 +46,9 @@ public:
     bool sendVerb16(uint32_t codec, uint32_t node, uint32_t verb, uint32_t payload);
 
     // Used by the engines
-    // Output groups: one device per output when split (0 speakers, 1 headphones, 2 line out),
-    // otherwise everything is group 0. Each output device has its own stream descriptor.
+    // Output groups: one device per output when split (0 speakers, 1 headphones, 2 line out,
+    // 3 and up the other jacks), otherwise everything is group 0. Each output device has its
+    // own stream descriptor.
     uint32_t streamBase(bool input, int group = 0) const {
         return input ? inputStream : outputStream + streamSlot[group] * hda::kSDSize;
     }
@@ -117,19 +75,26 @@ private:
     uint32_t inputStream {0};           // register offset of input stream descriptor 0
     hda::InputPath inputPath {};
     bool inputPathValid {false};
-    hda::OutputPath outputPaths[3] {};  // speaker, headphones, line out
-    bool outputPathValid[3] {};
+    hda::OutputPath outputPaths[hda::kMaxOutputs] {};  // speaker, headphones, line out, other jacks
+    bool outputPathValid[hda::kMaxOutputs] {};
+    uint8_t outputKind[hda::kMaxOutputs] {};         // hda::OutputKind
+    char outputNames[hda::kMaxOutputs][hda::kNameSize] {};
+    const hda::Words *words {nullptr};                // language of the names (iahda-lang=), null = English
+    const hda::Words &lang() const { return words ? *words : hda::englishWords(); }
+    void chooseLanguage();
+    int menuOrder[hda::kMaxOutputs] {};               // split mode: device order in the Sound menu
+    int numMenuOutputs {0};
 
     // Amps that set the volume: output list (one per distinct DAC/via/pin) and one input amp
     struct VolumeNode { uint8_t codec; uint8_t node; bool inputAmp; uint8_t index; };
-    VolumeNode volumeNodes[3][3] {};
-    uint32_t numVolumeNodes[3] {};
-    uint32_t volumeSteps[3] {}, volumeStepSize[3] {}, volumeOffset[3] {};
+    VolumeNode volumeNodes[hda::kMaxOutputs][3] {};
+    uint32_t numVolumeNodes[hda::kMaxOutputs] {};
+    uint32_t volumeSteps[hda::kMaxOutputs] {}, volumeStepSize[hda::kMaxOutputs] {}, volumeOffset[hda::kMaxOutputs] {};
     bool splitOutputs {false};          // one audio device per output (speakers, headphones, line out)
-    IOAudioHDAEngine *groupEngine[3] {};
+    IOAudioHDAEngine *groupEngine[hda::kMaxOutputs] {};
     bool hotplugHeadphones {false};     // Headphones device exists only while plugged
-    uint32_t streamSlot[3] {};          // output stream descriptor used by each group
-    int dacUser[3] { -1, -1, -1 };      // group currently attached to the DAC of each output
+    uint32_t streamSlot[hda::kMaxOutputs] {};  // output stream descriptor used by each group
+    int dacUser[hda::kMaxOutputs] { -1, -1, -1, -1, -1, -1, -1, -1 };  // group attached to each output's DAC
     VolumeNode inputVolumeNode {};
     bool hasInputVolume {false};
     uint32_t inputSteps {0}, inputStepSize {0}, inputOffset {0};
@@ -138,8 +103,8 @@ private:
     // Jack detection (polled)
     hda::InputPath micJackPath {};
     bool micSwitch {false}, micPlugged {false}, micJackActive {false};
-    bool outputPresence[3] {};          // output pin reports plug presence
-    bool outputPlugged[3] {};
+    bool outputPresence[hda::kMaxOutputs] {};  // output pin reports plug presence
+    bool outputPlugged[hda::kMaxOutputs] {};
     int activeOutput {-1};              // index in outputPaths of the only enabled output
     bool jackStateKnown {false};
     IOTimerEventSource *jackTimer {nullptr};
@@ -173,7 +138,7 @@ private:
     static uint32_t boostStep(uint32_t caps, uint32_t maxQuarterDb);
     void setPowerD0(const hda::Codec *codec, const hda::Widget *widget);
     void unmuteOutputAmp(const hda::Codec *codec, const hda::Widget *widget);
-    void configurePath(const hda::OutputPath &path, uint16_t format, bool headphones);
+    void configurePath(const hda::OutputPath &path, uint16_t format, bool headphones, bool digital);
     void setupOutputs(uint16_t format);
     void addVolumeNode(const hda::OutputPath &path, int group);
     int groupOf(int index) const { return splitOutputs ? index : 0; }
@@ -189,7 +154,7 @@ private:
     bool readPresence(uint32_t codec, uint32_t node);
     void applyOutputRoute(int index);
     int autoOutput() const;
-    static SInt32 outputSourceValue(int index);
+    SInt32 outputSourceValue(int index) const;
     void applyInputRoute(bool jack);
     void startJackDetection();
     static void jackTimerFired(OSObject *owner, IOTimerEventSource *sender);
@@ -215,9 +180,9 @@ private:
     OSArray *probeWidgets(hda::Codec *codec);
     void readConnections(hda::Codec *codec, hda::Widget *widget, char *line, size_t size);
 
-    const hda::Widget *findWidget(const hda::Codec *codec, uint32_t node) const;
-    bool isAnalogDAC(const hda::Widget *widget) const;
-    bool findOutputPath(const hda::Codec *codec, uint32_t device, hda::OutputPath *path, uint32_t excludeDAC = 0) const;
+    const hda::Widget *findWidget(const hda::Codec *codec, uint32_t node) const {
+        return hda::findWidget(codec, node);
+    }
     void publishPath(const char *key, const hda::OutputPath &path);
 };
 
