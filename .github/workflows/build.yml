@@ -1,14 +1,16 @@
 name: Build
 
 # Every push and pull request builds the kext and keeps it as a workflow artifact.
-# Pushing a tag named v<version> (for example v1.0.0) also publishes a GitHub release.
-# The tag must match CFBundleShortVersionString in IOAudioHDA/Info.plist.
+# Publishing a release on GitHub with a tag v<version> (for example v1.0.1) builds the kext
+# and attaches it to that release. The tag must match CFBundleShortVersionString in IOAudioHDA/Info.plist.
 
 on:
   push:
     branches: [ main ]
     tags: [ 'v*' ]
   pull_request:
+  release:
+    types: [ published ]
   workflow_dispatch:
 
 permissions:
@@ -62,8 +64,9 @@ jobs:
             echo "::error::Tag $TAG does not match Info.plist version $VERSION (expected v$VERSION)"
             exit 1
           fi
-          gh release create "$TAG" \
-            "Dist/IOAudioHDA-$VERSION.zip" \
-            "Dist/IOAudioHDA-$VERSION.zip.sha256" \
-            --title "IOAudioHDA $VERSION" \
-            --generate-notes
+          FILES="Dist/IOAudioHDA-$VERSION.zip Dist/IOAudioHDA-$VERSION.zip.sha256"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" $FILES --clobber      # release created on the website
+          else
+            gh release create "$TAG" $FILES --title "IOAudioHDA $VERSION" --generate-notes
+          fi
