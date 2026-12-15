@@ -1,7 +1,8 @@
 #!/bin/zsh
 #
 # build.tool - IOAudioHDA
-# Double-click to build Build/IOAudioHDA.kext (x86_64, macOS 11 and later).
+# Double-click to build Build/IOAudioHDA.kext (x86_64, macOS 11 and later)
+# and Build/Report_Infos, the report tool.
 # Requires Xcode (or the Command Line Tools) and git.
 # On GitHub Actions (CI set) it does not wait for a key or open Finder.
 #
@@ -102,9 +103,19 @@ if nm -u "$KEXT/Contents/MacOS/$NAME" | grep -q "___cxa_atexit"; then
     fail "binary needs __cxa_atexit, which the kernel does not export"
 fi
 
+echo "Building Report_Infos..."
+REPORT="$ROOT/Report_Infos"
+bash -n "$REPORT/Report_Infos.sh" || fail "Report_Infos.sh has a syntax error"
+command -v xxd >/dev/null 2>&1 || fail "xxd not found"
+(cd "$REPORT" && xxd -i Report_Infos.sh) > "$OBJ/Report_Infos_script.h" || fail "cannot embed Report_Infos.sh"
+"$CLANG" -arch x86_64 -mmacosx-version-min=11.0 -isysroot "$(xcrun --show-sdk-path)" -O2 -Wall \
+    -I"$OBJ" "$REPORT/Report_Infos.c" -o "$BUILD/Report_Infos" || fail "compile error in Report_Infos.c"
+codesign -s - -f "$BUILD/Report_Infos" >/dev/null 2>&1
+
 rm -rf "$OBJ"
 echo ""
 echo "BUILD SUCCEEDED: $KEXT"
+echo "                 $BUILD/Report_Infos"
 if [ -z "$CI" ]; then
     open "$BUILD"
 fi

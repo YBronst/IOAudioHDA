@@ -126,6 +126,20 @@ The kernel cannot know the language of your macOS session, so the language is ch
 
 ## Diagnostics
 
+### Report_Infos
+
+`Report_Infos` comes with the next release, and `build.tool` builds it next to the kext. Run it in Terminal:
+
+```sh
+./Report_Infos
+```
+
+It prints a full report and saves it to the Desktop as `IOAudioHDA-Report.txt`, ready to post: macOS version, bootloader and boot arguments, the audio kexts loaded (with a warning if another HD Audio driver is loaded), every controller and codec, the paths in use, the audio devices with their levels, every jack decoded from the firmware pin configuration (front or rear, colour, type), the full codec graph, and the audio devices macOS shows. It only reads information and changes nothing.
+
+A downloaded binary is blocked by Gatekeeper the first time: run `xattr -c Report_Infos` once, or right-click it and choose Open.
+
+### IORegistry keys
+
 ```sh
 ioreg -l | grep -i "IOAudioHDA"
 ```
@@ -157,7 +171,7 @@ log show --last boot | grep IOAudioHDA
 
 Requirements: Xcode (or the Command Line Tools) and git.
 
-Double-click `build.tool`. On the first run it downloads MacKernelSDK next to the project. The kext is written to `Build/IOAudioHDA.kext`, and the build stops with a clear message if the binary is not a valid kext.
+Double-click `build.tool`. On the first run it downloads MacKernelSDK next to the project. The kext is written to `Build/IOAudioHDA.kext` and the report tool to `Build/Report_Infos`, and the build stops with a clear message if the binary is not a valid kext.
 
 ### Why there is no Xcode project
 
@@ -182,6 +196,7 @@ IOAudioHDA/
 │   ├── HDAStrings.hpp         Output and input names in 27 languages
 │   └── IOAudioFamilyCompat.h  Gives the built-in IOAudioFamily classes their own names,
 │                              and lets IOAudioFamily build for macOS 11 to 27
+├── Report_Infos/           Report tool: Report_Infos.sh, built into a binary by build.tool
 ├── IOAudioFamily/          Apple IOAudioFamily 740.1, unmodified (APSL 2.0)
 └── Resources/              Icons
 ```

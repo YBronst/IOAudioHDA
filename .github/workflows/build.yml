@@ -43,6 +43,7 @@ jobs:
           NAME="IOAudioHDA-$VERSION"
           mkdir -p "Dist/$NAME"
           ditto Build/IOAudioHDA.kext "Dist/$NAME/IOAudioHDA.kext"
+          ditto Build/Report_Infos "Dist/$NAME/Report_Infos"
           cp README.md "Dist/$NAME/"
           if [ -f LICENSE ]; then cp LICENSE "Dist/$NAME/"; fi
           cp IOAudioFamily/APPLE_LICENSE "Dist/$NAME/IOAudioFamily-APPLE_LICENSE"
