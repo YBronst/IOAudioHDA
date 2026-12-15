@@ -294,6 +294,15 @@ bool IOAudioHDAController::startHardware() {
         LOG("IOAudioHDAExtraOutputs %s", extra);
     }
 
+    // The manufacturer shown in System Information is the maker of the codec that plays.
+    for (int i = 0; i < hda::kMaxOutputs; i++) {
+        if (!outputPathValid[i]) continue;
+        const hda::Codec *codec = findCodec(outputPaths[i].codec);
+        const char *maker = codec ? codecManufacturer(codec->vendorID) : nullptr;
+        if (maker) setManufacturerName(maker);
+        break;
+    }
+
     for (int pass = 0; pass < 3 && !inputPathValid; pass++) {
         for (uint32_t i = 0; i < numCodecs && !inputPathValid; i++) {
             inputPathValid = findInputPath(codecs[i], pass, &inputPath);
@@ -745,6 +754,24 @@ void IOAudioHDAController::applyIntelSettings() {
         devc, devc & ~hda::kDEVCNoSnoop);
 }
 
+const char *IOAudioHDAController::codecManufacturer(uint32_t vendorID) {
+    switch (vendorID >> 16) {
+        case 0x10ec: return "Realtek Semiconductor Co., Ltd.";
+        case 0x14f1: return "Conexant Systems, Inc.";
+        case 0x111d: return "IDT, Inc.";
+        case 0x8384: return "SigmaTel, Inc.";
+        case 0x1106: return "VIA Technologies, Inc.";
+        case 0x11d4: return "Analog Devices, Inc.";
+        case 0x1013: return "Cirrus Logic, Inc.";
+        case 0x434d: return "C-Media Electronics Inc.";
+        case 0x1002:
+        case 0x1022: return "Advanced Micro Devices, Inc.";
+        case 0x8086: return "Intel Corporation";
+        case 0x10de: return "NVIDIA Corporation";
+        default:     return nullptr;   // unknown maker: the name stays chris1111
+    }
+}
+
 const hda::Codec *IOAudioHDAController::findCodec(uint32_t address) const {
     for (uint32_t i = 0; i < numCodecs; i++) {
         if (codecs[i]->address == address) return codecs[i];
@@ -926,12 +953,27 @@ void IOAudioHDAController::setVolume(bool input, int group, uint32_t gain, bool 
         sendVerb16(v.codec, v.node, hda::kVerbSetAmpGainMute, payload);
         return;
     }
+    setOutputLevels(group, gain, gain, mute, mute);
+}
+
+// Output amps, each channel on its own (balance).
+void IOAudioHDAController::setOutputLevels(int group, uint32_t left, uint32_t right, bool muteLeft, bool muteRight) {
+    if (group < 0 || group >= hda::kMaxOutputs) return;
     // A device sharing its DAC with the device playing right now: its level is applied when it starts.
     if (splitOutputs && dacUser[group] >= 0 && dacUser[group] != group) return;
-    if (gain > volumeSteps[group]) gain = volumeSteps[group];
-    uint32_t payload = hda::kAmpOutput | hda::kAmpLeft | hda::kAmpRight | (mute ? 0x80 : 0) | gain;
+    if (left > volumeSteps[group]) left = volumeSteps[group];
+    if (right > volumeSteps[group]) right = volumeSteps[group];
+    uint32_t payloadLeft = hda::kAmpOutput | hda::kAmpLeft | (muteLeft ? 0x80 : 0) | left;
+    uint32_t payloadRight = hda::kAmpOutput | hda::kAmpRight | (muteRight ? 0x80 : 0) | right;
+    bool same = left == right && muteLeft == muteRight;
     for (uint32_t i = 0; i < numVolumeNodes[group]; i++) {
-        sendVerb16(volumeNodes[group][i].codec, volumeNodes[group][i].node, hda::kVerbSetAmpGainMute, payload);
+        const VolumeNode &v = volumeNodes[group][i];
+        if (same) {
+            sendVerb16(v.codec, v.node, hda::kVerbSetAmpGainMute, payloadLeft | hda::kAmpRight);
+        } else {
+            sendVerb16(v.codec, v.node, hda::kVerbSetAmpGainMute, payloadLeft);
+            sendVerb16(v.codec, v.node, hda::kVerbSetAmpGainMute, payloadRight);
+        }
     }
 }
 
@@ -1192,10 +1234,13 @@ void IOAudioHDAController::setupMicJack() {
     LOG("IOAudioHDAMicJackPath %s", text);
 }
 
-bool IOAudioHDAController::readPresence(uint32_t codecAddress, uint32_t node) {
+bool IOAudioHDAController::readPresence(uint32_t codecAddress, uint32_t node, bool trigger) {
+    // Pins that ask for it get one Execute Pin Sense, at start and after wake only. On some
+    // Realtek codecs (ALC897) it runs an impedance measurement that clicks in the outputs,
+    // so it is never sent from the 250 ms jack timer: the presence bit updates by itself.
     const hda::Codec *codec = findCodec(codecAddress);
     const hda::Widget *pin = codec ? findWidget(codec, node) : nullptr;
-    if (pin && (pin->pinCaps & hda::kPinCapsTrigger)) {
+    if (trigger && pin && (pin->pinCaps & hda::kPinCapsTrigger)) {
         sendVerb(codecAddress, node, hda::kVerbExecutePinSense, 0, nullptr);
     }
     uint32_t sense = 0;
@@ -1473,7 +1518,7 @@ void IOAudioHDAController::pollJacks() {
     bool changed = !jackStateKnown;
     for (int i = 1; i <= 2; i++) {               // headphones, line out
         if (!outputPathValid[i] || !outputPresence[i]) continue;
-        bool plugged = readPresence(outputPaths[i].codec, outputPaths[i].pin);
+        bool plugged = readPresence(outputPaths[i].codec, outputPaths[i].pin, !jackStateKnown);
         if (plugged != outputPlugged[i]) {
             outputPlugged[i] = plugged;
             changed = true;
@@ -1492,7 +1537,7 @@ void IOAudioHDAController::pollJacks() {
     }
 
     if (micSwitch) {
-        bool plugged = readPresence(micJackPath.codec, micJackPath.pin);
+        bool plugged = readPresence(micJackPath.codec, micJackPath.pin, !jackStateKnown);
         if (!jackStateKnown || plugged != micPlugged) {
             micPlugged = plugged;
             applyInputRoute(plugged);

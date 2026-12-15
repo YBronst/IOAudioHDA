@@ -323,16 +323,43 @@ bool IOAudioHDAEngine::createControls() {
 
     volume = static_cast<SInt32>(offset ? offset : steps);
     muted = false;
-    controller->setVolume(input, group, static_cast<uint32_t>(volume), muted);
-
+    levelSteps = steps;
+    leftLevel = rightLevel = volume;
     UInt32 usage = input ? kIOAudioControlUsageInput : kIOAudioControlUsageOutput;
-    IOAudioLevelControl *level = IOAudioLevelControl::createVolumeControl(
-        volume, 0, static_cast<SInt32>(steps), minDB, maxDB,
-        kIOAudioControlChannelIDAll, kIOAudioControlChannelNameAll, 0, usage);
-    if (level) {
-        level->setValueChangeHandler(volumeChanged, this);
-        addDefaultAudioControl(level);
-        level->release();
+
+    // Outputs: one level for the left channel and one for the right, and no main level, like
+    // AppleHDA. macOS then drives both from its own volume slider and shows the balance slider
+    // (with a main level as well, it reports no balance for the device).
+    if (!input) {
+        static const struct { UInt32 id; const char *name; IOAudioControl::IntValueChangeHandler handler; } channels[2] = {
+            { kIOAudioControlChannelIDDefaultLeft, kIOAudioControlChannelNameLeft, leftChanged },
+            { kIOAudioControlChannelIDDefaultRight, kIOAudioControlChannelNameRight, rightChanged },
+        };
+        IOAudioLevelControl *sides[2] = {};
+        for (int c = 0; c < 2; c++) {
+            sides[c] = IOAudioLevelControl::createVolumeControl(
+                volume, 0, static_cast<SInt32>(steps), minDB, maxDB, channels[c].id, channels[c].name, 0, usage);
+        }
+        if (sides[0] && sides[1]) {
+            for (int c = 0; c < 2; c++) {
+                sides[c]->setValueChangeHandler(channels[c].handler, this);
+                addDefaultAudioControl(sides[c]);
+            }
+            hasBalance = true;
+        }
+        for (int c = 0; c < 2; c++) if (sides[c]) sides[c]->release();
+    }
+    applyLevels();
+
+    if (!hasBalance) {
+        IOAudioLevelControl *level = IOAudioLevelControl::createVolumeControl(
+            volume, 0, static_cast<SInt32>(steps), minDB, maxDB,
+            kIOAudioControlChannelIDAll, kIOAudioControlChannelNameAll, 0, usage);
+        if (level) {
+            level->setValueChangeHandler(volumeChanged, this);
+            addDefaultAudioControl(level);
+            level->release();
+        }
     }
 
     IOAudioToggleControl *mute = IOAudioToggleControl::createMuteControl(
@@ -349,14 +376,23 @@ bool IOAudioHDAEngine::createControls() {
 }
 
 void IOAudioHDAEngine::restoreLevels() {
-    controller->setVolume(input, group, static_cast<uint32_t>(volume), muted);
+    applyLevels();
+}
+
+void IOAudioHDAEngine::applyLevels() {
+    if (input || !hasBalance) {
+        controller->setVolume(input, group, static_cast<uint32_t>(volume), muted);
+        return;
+    }
+    // Each channel at its own level; the mute control silences both.
+    controller->setOutputLevels(group, static_cast<uint32_t>(leftLevel), static_cast<uint32_t>(rightLevel), muted, muted);
 }
 
 IOReturn IOAudioHDAEngine::volumeChanged(OSObject *target, IOAudioControl *control, SInt32 oldValue, SInt32 newValue) {
     IOAudioHDAEngine *self = OSDynamicCast(IOAudioHDAEngine, target);
     if (!self || newValue < 0) return kIOReturnBadArgument;
     self->volume = newValue;
-    self->controller->setVolume(self->input, self->group, static_cast<uint32_t>(newValue), self->muted);
+    self->applyLevels();
     return kIOReturnSuccess;
 }
 
@@ -364,7 +400,23 @@ IOReturn IOAudioHDAEngine::muteChanged(OSObject *target, IOAudioControl *control
     IOAudioHDAEngine *self = OSDynamicCast(IOAudioHDAEngine, target);
     if (!self) return kIOReturnBadArgument;
     self->muted = newValue != 0;
-    self->controller->setVolume(self->input, self->group, static_cast<uint32_t>(self->volume), self->muted);
+    self->applyLevels();
+    return kIOReturnSuccess;
+}
+
+IOReturn IOAudioHDAEngine::leftChanged(OSObject *target, IOAudioControl *control, SInt32 oldValue, SInt32 newValue) {
+    IOAudioHDAEngine *self = OSDynamicCast(IOAudioHDAEngine, target);
+    if (!self || newValue < 0) return kIOReturnBadArgument;
+    self->leftLevel = newValue > static_cast<SInt32>(self->levelSteps) ? static_cast<SInt32>(self->levelSteps) : newValue;
+    self->applyLevels();
+    return kIOReturnSuccess;
+}
+
+IOReturn IOAudioHDAEngine::rightChanged(OSObject *target, IOAudioControl *control, SInt32 oldValue, SInt32 newValue) {
+    IOAudioHDAEngine *self = OSDynamicCast(IOAudioHDAEngine, target);
+    if (!self || newValue < 0) return kIOReturnBadArgument;
+    self->rightLevel = newValue > static_cast<SInt32>(self->levelSteps) ? static_cast<SInt32>(self->levelSteps) : newValue;
+    self->applyLevels();
     return kIOReturnSuccess;
 }
 

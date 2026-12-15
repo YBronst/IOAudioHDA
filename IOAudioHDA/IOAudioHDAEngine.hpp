@@ -58,6 +58,11 @@ private:
     bool running {false};
     SInt32 volume {0};
     bool muted {false};
+    // Outputs: left and right levels (balance), no main level.
+    SInt32 leftLevel {0}, rightLevel {0};
+    uint32_t levelSteps {0};
+    bool hasBalance {false};
+    void applyLevels();
 
     IOAudioSelectorControl *dataSource {nullptr};
 
@@ -66,6 +71,8 @@ private:
     static IOReturn dataSourceChanged(OSObject *target, IOAudioControl *control, SInt32 oldValue, SInt32 newValue);
     static IOReturn volumeChanged(OSObject *target, IOAudioControl *control, SInt32 oldValue, SInt32 newValue);
     static IOReturn muteChanged(OSObject *target, IOAudioControl *control, SInt32 oldValue, SInt32 newValue);
+    static IOReturn leftChanged(OSObject *target, IOAudioControl *control, SInt32 oldValue, SInt32 newValue);
+    static IOReturn rightChanged(OSObject *target, IOAudioControl *control, SInt32 oldValue, SInt32 newValue);
 
     bool allocateDMA();
     void releaseDMA();

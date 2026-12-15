@@ -56,6 +56,7 @@ public:
     void stopConverters(bool input, int group);
     bool getVolumeRange(bool input, int group, uint32_t *numSteps, uint32_t *stepSize, uint32_t *offset) const;
     void setVolume(bool input, int group, uint32_t gain, bool mute);
+    void setOutputLevels(int group, uint32_t left, uint32_t right, bool muteLeft, bool muteRight);
     const char *outputName(int group) const;
     // One device per output: the device's only data source and its USB-Audio terminal type,
     // so macOS knows which device is the headphones (menu bar icon). False/0 otherwise.
@@ -82,6 +83,7 @@ private:
     const hda::Words *words {nullptr};                // language of the names (iahda-lang=), null = English
     const hda::Words &lang() const { return words ? *words : hda::englishWords(); }
     void chooseLanguage();
+    static const char *codecManufacturer(uint32_t vendorID);
     int menuOrder[hda::kMaxOutputs] {};               // split mode: device order in the Sound menu
     int numMenuOutputs {0};
 
@@ -151,7 +153,7 @@ private:
     void disableUnusedPins();
     bool findInputPath(const hda::Codec *codec, int pass, hda::InputPath *path) const;
     void setupMicJack();
-    bool readPresence(uint32_t codec, uint32_t node);
+    bool readPresence(uint32_t codec, uint32_t node, bool trigger);
     void applyOutputRoute(int index);
     int autoOutput() const;
     SInt32 outputSourceValue(int index) const;
