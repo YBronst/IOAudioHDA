@@ -83,6 +83,42 @@ private:
     const hda::Words *words {nullptr};                // language of the names (iahda-lang=), null = English
     const hda::Words &lang() const { return words ? *words : hda::englishWords(); }
     void chooseLanguage();
+    bool outputDP[hda::kMaxOutputs] {};               // HDMI outputs: the display is DisplayPort
+    int detectDigitalSinks(hda::DigitalSink *sinks);
+    bool readELD(uint32_t codec, uint32_t pin, hda::DigitalSink *sink);
+    void setupHDMI(int index);
+    void setupHDMIPath(const hda::OutputPath &path, bool displayPort);
+    // No display announced: one HDMI output plays on every declared HDMI pin. The first pin is
+    // the output's own path; the other pins (and their converters) follow the same stream.
+    uint8_t mirrorPins[hda::kMaxSinks][2] {};          // codec, pin
+    int numMirrorPins {0};
+    hda::OutputPath mirrorPaths[hda::kMaxSinks] {};
+    int numMirrors {0};
+    int mirrorGroup {-1};
+    void setupMirrors(const hda::Codec *const *codecRefs);
+    void enableIntelHDMICodec(uint32_t address, uint32_t vendorID);
+    static uint32_t intelVendorNode(uint32_t vendorID);
+    bool showIntelDisplayPins(uint32_t address, uint32_t node, uint32_t *before, uint32_t *after);
+    void fixIntelDisplayConnections(hda::Codec *codec, OSArray *lines);
+    void setupAMDChannels(uint32_t codecAddress, uint32_t pin);
+    void sendAudioInfoFrame(uint32_t codecAddress, uint32_t pin, bool displayPort);
+    void enableDigitalPin(const hda::Codec *codec, const hda::Widget *pin);
+    void prepareHDMIStream(int group);
+    bool sameGraphics(IOService *framebuffer) const;
+    bool pinIsDisplayPort(uint32_t codecAddress, uint32_t pin) const;
+    uint32_t displayPortPins[16] {};                  // per codec: pins whose display is DisplayPort
+    // The Intel graphics driver publishes, on each of its framebuffers, which port and display
+    // pipe carry audio (audio-codec-info). The HDMI pin of that port is pointed at that pipe.
+    IOTimerEventSource *displayTimer {nullptr};
+    uint32_t displaySignature {0};
+    void startDisplayWatch();
+    static void displayTimerFired(OSObject *owner, IOTimerEventSource *sender);
+    void routeDisplayAudio();
+    const hda::OutputPath *hdmiPathForPin(uint32_t codec, uint32_t pin) const;
+    char digitalTag[32] {};                           // PCI location when the controller has digital outputs only
+public:
+    const char *digitalOnlyTag() const { return digitalTag; }
+private:
     static const char *codecManufacturer(uint32_t vendorID);
     int menuOrder[hda::kMaxOutputs] {};               // split mode: device order in the Sound menu
     int numMenuOutputs {0};
@@ -170,6 +206,14 @@ private:
     uint32_t familyNextRequest {2};           // tick of the next load request (1 s ticks)
     volatile OSReturn familyLoadResult {0};   // result of the last load request
     bool startFamilyWait();
+    // Intel graphics: the HDMI codec answers the controller reset only once the Intel graphics
+    // driver has powered its audio, so the reset waits for the framebuffers (at most 30 s).
+    uint32_t graphicsWaitStart {0};
+    uint32_t framebufferTick {0};
+    bool graphicsWaitDone {false};
+    bool waitForIntelGraphics();
+    static bool hasIntelGraphics();
+    static bool hasIntelFramebuffer();
     bool startHardware();
     static void familyTimerFired(OSObject *owner, IOTimerEventSource *sender);
     static void requestFamilyLoad(thread_call_param_t owner, thread_call_param_t);

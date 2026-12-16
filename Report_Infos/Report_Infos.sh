@@ -182,6 +182,7 @@ function report(controllers, system, kexts, devices) {
         L.push('  State       : ' + (c[KEYS.state] || '?'));
         if (c[KEYS.family]) L.push('  Family      : ' + c[KEYS.family]);
         if (c[KEYS.language]) L.push('  Language    : ' + c[KEYS.language]);
+        if (c.IOAudioHDAGraphicsWait) L.push('  Graphics    : ' + c.IOAudioHDAGraphicsWait);
         if (c.IOAudioDeviceManufacturerName) L.push('  Manufacturer: ' + c.IOAudioDeviceManufacturerName);
 
         const codecs = c[KEYS.codecs] || [];
@@ -198,10 +199,18 @@ function report(controllers, system, kexts, devices) {
             ['Line Out', 'IOAudioHDALineOutPath'], ['Microphone', 'IOAudioHDAMicPath'],
             ['Mic jack', 'IOAudioHDAMicJackPath'],
         ].filter((p) => c[p[1]]);
-        if (paths.length || c.IOAudioHDAExtraOutputs) {
+        if (paths.length || c.IOAudioHDAExtraOutputs || c.IOAudioHDAHDMI) {
             L.push('');
             L.push('  Paths');
             paths.forEach((p) => L.push('    ' + pad(p[0], 12) + c[p[1]]));
+            if (c.IOAudioHDAIntelHDMI) L.push('    ' + pad('Intel HDMI', 12) + c.IOAudioHDAIntelHDMI);
+            if (c.IOAudioHDAHDMI) {
+                String(c.IOAudioHDAHDMI).split('; ').forEach((e) => L.push('    ' + pad('HDMI/DP', 12) + e));
+            }
+            if (c.IOAudioHDAHDMIMirrors) L.push('    ' + pad('HDMI also', 12) + c.IOAudioHDAHDMIMirrors);
+            if (c.IOAudioHDADisplayAudio) {
+                String(c.IOAudioHDADisplayAudio).split('; ').forEach((e) => L.push('    ' + pad('Display', 12) + e));
+            }
             if (c.IOAudioHDAExtraOutputs) {
                 String(c.IOAudioHDAExtraOutputs).split('; ').forEach((e) => {
                     const i = e.indexOf(': ');

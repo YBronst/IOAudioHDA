@@ -75,6 +75,27 @@ constexpr uint32_t kVerbSetStreamChannel = 0x706;
 constexpr uint32_t kVerbSetPinControl    = 0x707;
 constexpr uint32_t kVerbSetEAPD          = 0x70C;
 constexpr uint32_t kVerbSetDigiConvert1  = 0x70D;   // digital converter control, low byte
+constexpr uint32_t kVerbGetHDMIDipSize   = 0xF2E;   // payload 0x08: ELD buffer size
+constexpr uint32_t kVerbGetHDMIELDData   = 0xF2F;   // payload: byte index; bit 31 = valid
+constexpr uint32_t kVerbSetCvtChanCount  = 0x72D;   // converter channel count - 1
+constexpr uint32_t kVerbSetHDMIDipIndex  = 0x730;
+constexpr uint32_t kVerbSetHDMIDipData   = 0x731;
+constexpr uint32_t kVerbSetHDMIDipXmit   = 0x732;
+constexpr uint32_t kVerbSetHDMIChanSlot  = 0x734;   // HDMI channel slot: (slot << 4) | channel
+constexpr uint32_t kVerbATISetChannelAllocation = 0x771;   // AMD HDMI codecs, vendor verbs
+constexpr uint32_t kVerbATISetMultichannel01   = 0x777;
+constexpr uint32_t kVerbATISetMultichannel23   = 0x778;
+constexpr uint32_t kVerbATISetMultichannel45   = 0x779;
+constexpr uint32_t kVerbATISetMultichannel67   = 0x77A;
+constexpr uint8_t  kDipSizeELDBuffer     = 0x08;
+constexpr uint8_t  kDipXmitDisable       = 0x00;
+constexpr uint8_t  kDipXmitBest          = 0xC0;
+constexpr uint32_t kPinSenseELDValid     = 1u << 30;
+constexpr uint32_t kVerbIntelGetVendor   = 0xF81;   // Intel HDMI vendor widget (node 0x08)
+constexpr uint32_t kVerbIntelSetVendor   = 0x781;
+constexpr uint32_t kIntelEnableAllPins   = 0x01;    // all pins and converters visible
+constexpr uint32_t kVerbGetDeviceSelect  = 0xF35;   // DP 1.2 pins: which device (display pipe) the verbs address
+constexpr uint32_t kVerbSetDeviceSelect  = 0x735;
 constexpr uint8_t  kDigiConvertEnable    = 0x01;    // DigEn: S/PDIF output on
 
 // Verbs (4-bit verb, 16-bit payload)
@@ -102,6 +123,7 @@ constexpr uint32_t kParamPinCaps        = 0x0C;
 constexpr uint32_t kParamAmpInCaps      = 0x0D;
 constexpr uint32_t kParamConnListLength = 0x0E;
 constexpr uint32_t kParamAmpOutCaps     = 0x12;
+constexpr uint32_t kParamDeviceListLength = 0x15;  // DP 1.2 pins: number of devices - 1 (bits 0-5)
 
 // Function group types
 constexpr uint32_t kFunctionGroupAudio = 0x01;
@@ -120,6 +142,8 @@ constexpr uint32_t kPinCapsTrigger  = 1u << 1;   // presence detect needs Execut
 constexpr uint32_t kPinCapsPresence = 1u << 2;
 constexpr uint32_t kPinCapsOutput = 1u << 4;
 constexpr uint32_t kPinCapsEAPD   = 1u << 16;
+constexpr uint32_t kPinCapsHDMI   = 1u << 7;
+constexpr uint32_t kPinCapsDP     = 1u << 24;
 constexpr uint32_t kPinCapsInput  = 1u << 5;
 constexpr uint32_t kPinCapsVRef80 = 1u << 12;
 
@@ -131,6 +155,7 @@ constexpr uint32_t kPinConnectionDigital = 0x6;   // "other digital": digital mi
 constexpr uint32_t kPinDeviceLineOut   = 0x0;
 constexpr uint32_t kPinDeviceSpeaker   = 0x1;
 constexpr uint32_t kPinDeviceHPOut     = 0x2;
+constexpr uint32_t kPinDeviceDigitalOut = 0x5;   // HDMI / DisplayPort
 constexpr uint32_t kPinDeviceLineIn    = 0x8;
 constexpr uint32_t kPinDeviceMicIn     = 0xA;
 constexpr uint32_t kPinConnectivityJack  = 0x0;

@@ -69,9 +69,11 @@ The trade-off: a hand-made AppleALC layout can include fixes for one specific ma
 - **Playback** through the controller's DMA output streams, 48 kHz, 16-bit, stereo
 - **One device per output**: Line Out, Internal Speakers and Headphones each appear in the Sound settings with their own name, type and volume
 - **Every output jack**: desktop boards with several rear outputs get one device per jack, named by the jack colour the firmware declares (**Line Out (Green)**, **Line Out (Black)**, **Line Out (Orange)**), plus **Digital Out** for the S/PDIF optical output. Each jack has its own converter, so they never change what the others play
+- **HDMI and DisplayPort on Intel graphics** (Haswell and later): the display's port is read from the Intel framebuffer, so the sound goes to the connector the display is on, even when the firmware does not declare it
 - **Names in your language**: with the `iahda-lang` boot argument, the outputs and inputs are named in one of 27 languages
 - **Headphones appear when plugged in**: the Headphones device is added when headphones are plugged in and removed when they are unplugged. The internal speakers turn off while headphones are in, and macOS shows the headphone icon
 - **Hardware volume and mute** on the codec amplifiers, with the real dB range read from the codec
+- **Software volume** on outputs without an amplifier (HDMI, DisplayPort, S/PDIF): volume, balance and mute in 63 steps of 1 dB, applied to the samples. At full volume the signal is left untouched
 - **Built-in microphone** with an input level control, shown as **Internal Microphone**
 - **Digital microphones**: the built-in digital microphone of laptops gets its boost amplifier raised (up to +30 dB), so it records at a normal level
 - **Microphone jack detection**: switches between the built-in and the external microphone, through a selector or through the converter itself (Conexant codecs)
@@ -84,7 +86,7 @@ The trade-off: a hand-made AppleALC layout can include fixes for one specific ma
 
 | Machine | Controller | Codec | macOS | Bootloader | Result |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| HP ProBook 650 G1 | Intel Lynx Point `8086:8c20` | IDT 92HD91BXX `0x111d76e0` | Tahoe 26 | OpenCore | Playback, volume, mute, microphone, headphone switching, sleep and wake |
+| HP ProBook 650 G1 | Intel Lynx Point `8086:8c20` | IDT 92HD91BXX `0x111d76e0` | Tahoe 26 | OpenCore | Playback, volume, mute, microphone, headphone switching, sleep and wake. DisplayPort audio from the HD 4600 (`8086:0c0c`, Intel `0x80862807`) with volume |
 | HP ProDesk 600 G1 | Intel Lynx Point `8086:8c20` | Realtek ALC221 `0x10ec0221` | Tahoe 26 | OpenCore | Playback, volume, USB audio in and out alongside |
 | HP EliteBook 840 G4 | Intel Sunrise Point-LP `8086:9d71` | Conexant CX8200 `0x14f12008` | Tahoe 26.7.3 | OpenCore | Playback, volume, built-in digital microphone, USB audio in and out alongside |
 | Dell OptiPlex 790 | Intel 6 Series `8086:1c20` | Realtek ALC269 `0x10ec0269` | Ventura 13 | Clover | Line Out, Internal Speakers, Headphones on plug, microphone, USB webcam and USB sound card alongside |
@@ -128,7 +130,7 @@ The kernel cannot know the language of your macOS session, so the language is ch
 
 ### Report_Infos
 
-`Report_Infos` comes with the next release, and `build.tool` builds it next to the kext. Run it in Terminal:
+`Report_Infos` comes with the release, and `build.tool` builds it next to the kext. Run it in Terminal:
 
 ```sh
 ./Report_Infos
@@ -146,7 +148,7 @@ ioreg -l | grep -i "IOAudioHDA"
 
 | Key | Content |
 | :--- | :--- |
-| `IOAudioHDAState` | `engine-active-in-out` or `engine-active` when audio works, `waiting-for-ioaudiofamily` while it waits for macOS, `graft-failed` if macOS's IOAudioFamily did not look as expected, `detected-no-output` on a controller without analog outputs (such as the HDMI audio of a graphics card), or the step that failed |
+| `IOAudioHDAState` | `engine-active-in-out` or `engine-active` when audio works, `waiting-for-ioaudiofamily` while it waits for macOS, `graft-failed` if macOS's IOAudioFamily did not look as expected, `detected-no-output` on a controller with no output it can drive, or the step that failed |
 | `IOAudioHDAFamily` | `macOS IOAudioFamily (grafted)` once IOAudioHDA has joined macOS's IOAudioFamily |
 | `IOAudioHDAController` | PCI IDs, capabilities and number of streams |
 | `IOAudioHDACodecs` | Every codec with its function groups and widget graph |
@@ -160,6 +162,11 @@ ioreg -l | grep -i "IOAudioHDA"
 | `IOAudioHDAHeadphoneDevice` | Whether the Headphones device exists right now |
 | `IOAudioHDAJackDetection` | Jacks being watched |
 | `IOAudioHDAUnusedPinsOff` | Jacks that no path uses, turned off so that an empty jack cannot add noise |
+| `IOAudioHDAHDMI` | HDMI / DisplayPort pins and what the codec reports for each |
+| `IOAudioHDAHDMIMirrors` | The other HDMI / DisplayPort pins that play the same output |
+| `IOAudioHDAIntelHDMI` | Vendor widget of the Intel display codec, before and after its pins are shown |
+| `IOAudioHDADisplayAudio` | Displays with audio found in the framebuffers: port, pipe, pin, converter and presence |
+| `IOAudioHDAGraphicsWait` | Intel controllers: how long the reset waited for the Intel framebuffer |
 
 Kernel messages start with `IOAudioHDA:`:
 
@@ -190,6 +197,7 @@ IOAudioHDA/
 ├── build.tool              Double-click build script
 ├── IOAudioHDA/             Driver sources (GPL-3.0)
 │   ├── IOAudioHDAController   PCI controller, codec graph, paths, jacks, IOAudioFamily graft
+│   ├── IOAudioHDAHDMI.cpp     HDMI and DisplayPort outputs
 │   ├── IOAudioHDAEngine       DMA streams, volume, data sources
 │   ├── HDARegisters.hpp       HDA registers, verbs and parameters
 │   ├── HDAOutputPlan.hpp      Which output jacks get a device, with which converter

@@ -69,7 +69,16 @@ constexpr int kFirstExtraOutput = 3;
 constexpr int kMaxOutputs       = 8;
 constexpr uint32_t kNameSize    = 96;   // names are UTF-8: room for every language
 
-enum OutputKind : uint8_t { kKindSpeaker, kKindHeadphones, kKindLineOut, kKindDigital };
+enum OutputKind : uint8_t { kKindSpeaker, kKindHeadphones, kKindLineOut, kKindDigital, kKindHDMI };
+
+// An HDMI or DisplayPort pin with a display connected (found by the controller at start).
+struct DigitalSink {
+    uint8_t codec;
+    uint8_t pin;
+    bool    displayPort;
+    char    name[kNameSize];    // monitor name from the ELD, or "HDMI" / "DisplayPort"
+};
+constexpr int kMaxSinks = 8;
 
 constexpr uint32_t kPinDeviceSPDIFOut = 0x4;
 
@@ -140,6 +149,8 @@ struct OutputPlan {
     uint8_t    kind[kMaxOutputs] {};
     uint32_t   config[kMaxOutputs] {};
     char       name[kMaxOutputs][kNameSize] {};
+    char       sinkName[kMaxOutputs][kNameSize] {};   // HDMI outputs: the display's name
+    bool       displayPort[kMaxOutputs] {};
     int        order[kMaxOutputs] {};       // menu order (also the stream descriptor order)
     uint32_t   streamSlot[kMaxOutputs] {};
     int        count {0};                   // valid outputs
@@ -166,6 +177,7 @@ inline void nameOutputs(OutputPlan *plan, const Words &words) {
             case kKindSpeaker:    appendText(plan->name[i], kNameSize, words.speakers); break;
             case kKindHeadphones: appendText(plan->name[i], kNameSize, words.headphones); break;
             case kKindDigital:    appendText(plan->name[i], kNameSize, words.digitalOut); break;
+            case kKindHDMI:       appendText(plan->name[i], kNameSize, plan->sinkName[i]); break;
             default:              appendText(plan->name[i], kNameSize, words.lineOut); lineOuts[numLineOuts++] = i; break;
         }
     }
@@ -194,7 +206,7 @@ inline void nameOutputs(OutputPlan *plan, const Words &words) {
 
 // Decides the outputs. `outputStreams` is the number of output stream descriptors.
 inline void planOutputs(const Codec *const *codecs, uint32_t numCodecs, uint32_t outputStreams, OutputPlan *plan,
-                        const Words &words = englishWords()) {
+                        const Words &words = englishWords(), const DigitalSink *sinks = nullptr, int numSinks = 0) {
     *plan = OutputPlan {};
 
     // The main outputs, found as before: speakers, headphones, line out.
@@ -207,7 +219,7 @@ inline void planOutputs(const Codec *const *codecs, uint32_t numCodecs, uint32_t
         }
     }
     int baseCount = (plan->valid[0] ? 1 : 0) + (plan->valid[1] ? 1 : 0) + (plan->valid[2] ? 1 : 0);
-    if (!baseCount) return;
+    if (!baseCount && !numSinks) return;
 
     // The other output jacks of the codecs already used (never an HDMI codec): more line outs
     // and S/PDIF, on the main chassis only (no dock jacks). Each needs a converter and a mixer
@@ -255,10 +267,35 @@ inline void planOutputs(const Codec *const *codecs, uint32_t numCodecs, uint32_t
             room--;
         }
     }
+
+    // HDMI / DisplayPort pins with a display connected, on any codec (the HDMI codec of a
+    // graphics card has no analog output at all). Each needs a digital converter of its own.
+    for (int k = 0; k < numSinks && next < kMaxOutputs && room > 0; k++) {
+        for (uint32_t c = 0; c < numCodecs && c < kMaxCodecs; c++) {
+            const Codec *codec = codecs[c];
+            if (codec->address != sinks[k].codec) continue;
+            const Widget *pin = findWidget(codec, sinks[k].pin);
+            OutputPath path {};
+            if (!pin || !findPinPath(codec, pin, true, &path, &usedDACs[c], &usedVias[c])) break;
+            plan->path[next] = path;
+            plan->valid[next] = true;
+            plan->kind[next] = kKindHDMI;
+            plan->config[next] = pin->config;
+            plan->displayPort[next] = sinks[k].displayPort;
+            plan->sinkName[next][0] = 0;
+            appendText(plan->sinkName[next], kNameSize, sinks[k].name);
+            usedDACs[c].add(path.dac);
+            usedVias[c].add(path.via);
+            next++;
+            room--;
+            break;
+        }
+    }
     int extras = next - kFirstExtraOutput;
 
     int total = baseCount + extras;
-    if (total < 2 || static_cast<int>(outputStreams) < total) {
+    bool single = total < 2 && !(baseCount == 0 && total == 1);   // a lone HDMI output still gets its device
+    if (single || static_cast<int>(outputStreams) < total) {
         // One device for everything, exactly as before: no extra outputs.
         for (int i = kFirstExtraOutput; i < kMaxOutputs; i++) plan->valid[i] = false;
         plan->count = baseCount;

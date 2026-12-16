@@ -309,11 +309,32 @@ void IOAudioHDAEngine::timerFired(OSObject *owner, IOTimerEventSource *sender) {
 
 // MARK: - Volume and mute
 
+// Software volume: 63 steps of 1 dB below 0 dB, step 0 is silence. Gains in 1/32768.
+static const SInt32 kSoftwareGain[64] = {
+        0,    26,    29,    33,    37,    41,    46,    52,
+       58,    65,    73,    82,    92,   104,   116,   130,
+      146,   164,   184,   207,   232,   260,   292,   328,
+      368,   413,   463,   519,   583,   654,   734,   823,
+      924,  1036,  1163,  1305,  1464,  1642,  1843,  2068,
+     2320,  2603,  2920,  3277,  3677,  4125,  4629,  5193,
+     5827,  6538,  7336,  8231,  9235, 10362, 11627, 13045,
+    14637, 16423, 18427, 20675, 23198, 26029, 29205, 32768,
+};
+constexpr uint32_t kSoftwareSteps = 63;
+
 bool IOAudioHDAEngine::createControls() {
     uint32_t steps = 0, stepSize = 0, offset = 0;
     if (!controller->getVolumeRange(input, group, &steps, &stepSize, &offset)) {
-        LOG("no %s amp: level stays fixed", input ? "input" : "output");
-        return false;
+        if (input) {
+            LOG("no input amp: level stays fixed");
+            return false;
+        }
+        // No amp to set on this output: the same controls, applied to the samples.
+        softwareVolume = true;
+        steps = kSoftwareSteps;
+        stepSize = 3;                 // (3 + 1) * 0.25 dB = 1 dB per step
+        offset = kSoftwareSteps;      // 0 dB at the top
+        LOG("no output amp: software volume");
     }
 
     // Each step is (stepSize + 1) * 0.25 dB; step `offset` is 0 dB.
@@ -375,11 +396,35 @@ bool IOAudioHDAEngine::createControls() {
     return true;
 }
 
+// The device ID macOS keeps settings under is "class:location:local ID", and engines have no
+// location: the engines of a second controller (the HDMI controller of a graphics card) would
+// get the same IDs as those of the analog controller, and macOS would show only one of them.
+// Engines of a controller with digital outputs only get the PCI location in their local ID;
+// the analog ones keep the IDs they always had, so saved settings stay.
+OSString *IOAudioHDAEngine::getLocalUniqueID() {
+    const char *tag = controller ? controller->digitalOnlyTag() : nullptr;
+    if (!tag || !tag[0]) return IOAudioEngine::getLocalUniqueID();
+    char text[64];
+    snprintf(text, sizeof(text), "hdmi-%s-%lx", tag, static_cast<unsigned long>(index));
+    return OSString::withCString(text);
+}
+
 void IOAudioHDAEngine::restoreLevels() {
     applyLevels();
 }
 
 void IOAudioHDAEngine::applyLevels() {
+    if (softwareVolume) {
+        SInt32 left = muted ? 0 : (hasBalance ? leftLevel : volume);
+        SInt32 right = muted ? 0 : (hasBalance ? rightLevel : volume);
+        if (left < 0) left = 0;
+        if (right < 0) right = 0;
+        if (left > static_cast<SInt32>(kSoftwareSteps)) left = kSoftwareSteps;
+        if (right > static_cast<SInt32>(kSoftwareSteps)) right = kSoftwareSteps;
+        gainLeft = kSoftwareGain[left];
+        gainRight = kSoftwareGain[right];
+        return;
+    }
     if (input || !hasBalance) {
         controller->setVolume(input, group, static_cast<uint32_t>(volume), muted);
         return;
@@ -475,6 +520,20 @@ IOReturn IOAudioHDAEngine::clipOutputSamples(const void *mixBuf, void *sampleBuf
     const Float32 *src = static_cast<const Float32 *>(mixBuf) + firstSampleFrame * channels;
     SInt16 *dst = static_cast<SInt16 *>(sampleBuf) + firstSampleFrame * channels;
     IOAF_Float32ToNativeInt16(src, dst, numSampleFrames * channels);
+
+    // Software volume (outputs without an amp): channel 0 left, the others right.
+    if (softwareVolume && channels) {
+        SInt32 left = gainLeft, right = gainRight;
+        if (left != 32768 || right != 32768) {
+            for (UInt32 frame = 0; frame < numSampleFrames; frame++) {
+                SInt16 *sample = dst + frame * channels;
+                for (UInt32 c = 0; c < channels; c++) {
+                    SInt32 gain = c ? right : left;
+                    sample[c] = static_cast<SInt16>((static_cast<SInt32>(sample[c]) * gain) >> 15);
+                }
+            }
+        }
+    }
     return kIOReturnSuccess;
 }
 

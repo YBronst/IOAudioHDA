@@ -27,6 +27,7 @@ class IOAudioHDAEngine : public IOAudioEngine {
 public:
     bool initWithController(IOAudioHDAController *controller, bool input, int group);
     void notifyDataSource(SInt32 value);  // the controller switched the data source (jack change)
+    OSString *getLocalUniqueID() override;
     void restoreLevels();             // re-applies the current volume and mute (after wake)
 
     bool initHardware(IOService *provider) override;
@@ -62,6 +63,9 @@ private:
     SInt32 leftLevel {0}, rightLevel {0};
     uint32_t levelSteps {0};
     bool hasBalance {false};
+    // Outputs without a hardware amp (HDMI, DisplayPort): the level is applied to the samples.
+    bool softwareVolume {false};
+    volatile SInt32 gainLeft {32768}, gainRight {32768};   // 32768 = 0 dB
     void applyLevels();
 
     IOAudioSelectorControl *dataSource {nullptr};

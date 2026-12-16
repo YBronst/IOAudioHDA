@@ -252,7 +252,10 @@ bool IOAudioHDAController::startHardware() {
         return false;
     }
     chooseLanguage();
-    hda::planOutputs(codecRefs, numCodecs, outputStreams, plan, lang());
+    hda::DigitalSink *sinks = IONewZero(hda::DigitalSink, hda::kMaxSinks);
+    int numSinks = sinks ? detectDigitalSinks(sinks) : 0;
+    hda::planOutputs(codecRefs, numCodecs, outputStreams, plan, lang(), sinks, numSinks);
+    if (sinks) IODelete(sinks, hda::DigitalSink, hda::kMaxSinks);
     splitOutputs = plan->split;
     numMenuOutputs = plan->split ? plan->count : 0;
     for (int i = 0; i < hda::kMaxOutputs; i++) {
@@ -262,9 +265,11 @@ bool IOAudioHDAController::startHardware() {
         strlcpy(outputNames[i], plan->name[i], sizeof(outputNames[i]));
         streamSlot[i] = plan->streamSlot[i];
         menuOrder[i] = plan->order[i];
+        outputDP[i] = plan->displayPort[i];
     }
     bool headphonesOwnDAC = plan->headphonesOwnDAC;
     IODelete(plan, hda::OutputPlan, 1);
+    if (numMirrorPins) setupMirrors(codecRefs);
 
     bool hasSpeaker = outputPathValid[hda::kOutputSpeaker];
     bool hasHeadphones = outputPathValid[hda::kOutputHeadphones];
@@ -320,8 +325,14 @@ bool IOAudioHDAController::startHardware() {
         LOG("IOAudioHDAMicPath %s", text);
     }
 
-    if (!hasSpeaker && !hasHeadphones && !hasLineOut) {
-        LOG("no analog output path, detection only");
+    bool anyOutput = false;
+    for (int i = 0; i < hda::kMaxOutputs; i++) anyOutput |= outputPathValid[i];
+    if (anyOutput && !hasSpeaker && !hasHeadphones && !hasLineOut) {
+        const char *location = pciDevice->getLocation();
+        snprintf(digitalTag, sizeof(digitalTag), "%04x-%s", device, location ? location : "0");
+    }
+    if (!anyOutput) {
+        LOG("no output path, detection only");
         setState("detected-no-output");
         return false;
     }
@@ -414,6 +425,7 @@ bool IOAudioHDAController::createAudioDevices() {
 
     disableUnusedPins();
     startJackDetection();
+    startDisplayWatch();
 
     setState(inputEngine ? "engine-active-in-out" : "engine-active");
     LOG("audio engines active (%s)", inputEngine ? "output + input" : "output");
@@ -430,6 +442,10 @@ void IOAudioHDAController::stop(IOService *provider) {
         jackTimer->cancelTimeout();
         if (getWorkLoop()) getWorkLoop()->removeEventSource(jackTimer);
     }
+    if (displayTimer) {
+        displayTimer->cancelTimeout();
+        if (getWorkLoop()) getWorkLoop()->removeEventSource(displayTimer);
+    }
     super::stop(provider);
 }
 
@@ -438,6 +454,7 @@ void IOAudioHDAController::free() {
     OSSafeReleaseNULL(inputEngine);
     for (int i = 0; i < hda::kMaxOutputs; i++) OSSafeReleaseNULL(groupEngine[i]);
     OSSafeReleaseNULL(jackTimer);
+    OSSafeReleaseNULL(displayTimer);
     OSSafeReleaseNULL(familyTimer);
     if (familyLoadCall) {
         if (thread_call_cancel(familyLoadCall)) release();   // drop the reference of a pending request
@@ -569,6 +586,7 @@ OSDictionary *IOAudioHDAController::probeCodec(uint32_t address) {
     uint32_t vendorID = 0, revisionID = 0, nodeCount = 0;
     if (!getParameter(address, 0, hda::kParamVendorID, &vendorID)) return nullptr;
     getParameter(address, 0, hda::kParamRevisionID, &revisionID);
+    enableIntelHDMICodec(address, vendorID);
     getParameter(address, 0, hda::kParamNodeCount, &nodeCount);
 
     OSDictionary *dict = OSDictionary::withCapacity(8);
@@ -679,6 +697,7 @@ OSArray *IOAudioHDAController::probeWidgets(hda::Codec *codec) {
         }
     }
 
+    fixIntelDisplayConnections(codec, widgets);
     return widgets;
 }
 
@@ -903,19 +922,24 @@ void IOAudioHDAController::addVolumeNode(const hda::OutputPath &path, int group)
 }
 
 void IOAudioHDAController::setupOutputs(uint16_t format) {
+    // Audio function group of each codec used to D0 once, then give it time to settle.
+    uint32_t powered = 0;
     for (int i = 0; i < hda::kMaxOutputs; i++) {
         if (!outputPathValid[i]) continue;
         const hda::Codec *codec = findCodec(outputPaths[i].codec);
-        if (!codec) continue;
-
-        // Audio function group to D0 once, then give it time to settle.
+        if (!codec || (powered & (1u << codec->address))) continue;
         sendVerb(codec->address, codec->audioGroup, hda::kVerbSetPowerState, 0, nullptr);
-        IOSleep(10);
-        break;
+        powered |= 1u << codec->address;
     }
+    if (powered) IOSleep(10);
     for (int i = 0; i < hda::kMaxOutputs; i++) {
         if (!outputPathValid[i]) continue;
-        configurePath(outputPaths[i], format, i == hda::kOutputHeadphones, outputKind[i] == hda::kKindDigital);
+        bool digital = outputKind[i] == hda::kKindDigital || outputKind[i] == hda::kKindHDMI;
+        configurePath(outputPaths[i], format, i == hda::kOutputHeadphones, digital);
+        if (i == mirrorGroup) {
+            for (int k = 0; k < numMirrors; k++) configurePath(mirrorPaths[k], format, false, true);
+        }
+        if (outputKind[i] == hda::kKindHDMI) setupHDMI(i);
         addVolumeNode(outputPaths[i], groupOf(i));
     }
 }
@@ -999,7 +1023,13 @@ void IOAudioHDAController::startConverters(bool input, int group, uint8_t stream
     if (splitOutputs) {
         // This device takes its DAC (possibly shared): attach it to our stream, then only its pin plays.
         if (!outputPathValid[group]) return;
+        if (outputKind[group] == hda::kKindHDMI) prepareHDMIStream(group);
         sendVerb(outputPaths[group].codec, outputPaths[group].dac, hda::kVerbSetStreamChannel, payload, nullptr);
+        if (group == mirrorGroup) {   // the other HDMI pins take the same stream
+            for (int k = 0; k < numMirrors; k++) {
+                sendVerb(mirrorPaths[k].codec, mirrorPaths[k].dac, hda::kVerbSetStreamChannel, payload, nullptr);
+            }
+        }
         for (int h = 0; h < hda::kMaxOutputs; h++) {
             if (outputPathValid[h] && sameDAC(h, group)) dacUser[h] = group;
         }
@@ -1029,6 +1059,11 @@ void IOAudioHDAController::stopConverters(bool input, int group) {
         // Release the DAC only if this device still owns it (another one may have taken it).
         if (!outputPathValid[group] || dacUser[group] != group) return;
         sendVerb(outputPaths[group].codec, outputPaths[group].dac, hda::kVerbSetStreamChannel, 0, nullptr);
+        if (group == mirrorGroup) {
+            for (int k = 0; k < numMirrors; k++) {
+                sendVerb(mirrorPaths[k].codec, mirrorPaths[k].dac, hda::kVerbSetStreamChannel, 0, nullptr);
+            }
+        }
         for (int h = 0; h < hda::kMaxOutputs; h++) {
             if (outputPathValid[h] && sameDAC(h, group)) dacUser[h] = -1;
         }
@@ -1234,6 +1269,8 @@ void IOAudioHDAController::setupMicJack() {
     LOG("IOAudioHDAMicJackPath %s", text);
 }
 
+// MARK: - Jack presence and routing
+
 bool IOAudioHDAController::readPresence(uint32_t codecAddress, uint32_t node, bool trigger) {
     // Pins that ask for it get one Execute Pin Sense, at start and after wake only. On some
     // Realtek codecs (ALC897) it runs an impedance measurement that clicks in the outputs,
@@ -1254,6 +1291,7 @@ SInt32 IOAudioHDAController::outputSourceValue(int index) const {
         case hda::kKindSpeaker:    return kIOAudioSelectorControlSelectionValueInternalSpeaker;
         case hda::kKindHeadphones: return kIOAudioSelectorControlSelectionValueHeadphones;
         case hda::kKindDigital:    return kIOAudioSelectorControlSelectionValueSPDIF;
+        case hda::kKindHDMI:       return static_cast<SInt32>(0x68646D69);   // 'hdmi'
         default:                   return kIOAudioSelectorControlSelectionValueLine;
     }
 }
@@ -1304,6 +1342,9 @@ void IOAudioHDAController::disableUnusedPins() {
                 used = outputPathValid[i] && outputPaths[i].codec == codec->address && outputPaths[i].pin == pin.node;
             }
             if (inputPathValid && inputPath.codec == codec->address && inputPath.pin == pin.node) used = true;
+            for (int k = 0; k < numMirrors && !used; k++) {
+                used = mirrorPaths[k].codec == codec->address && mirrorPaths[k].pin == pin.node;
+            }
             if (micSwitch && micJackPath.codec == codec->address && micJackPath.pin == pin.node) used = true;
             if (used) continue;
 
@@ -1406,6 +1447,7 @@ UInt32 IOAudioHDAController::outputTerminalType(int group) const {
         case hda::kKindSpeaker:    return OUTPUT_SPEAKER;
         case hda::kKindHeadphones: return OUTPUT_HEADPHONES;
         case hda::kKindDigital:    return EXTERNAL_SPDIF_INTERFACE;
+        case hda::kKindHDMI:       return EXTERNAL_DIGITAL_AUDIO_INTERFACE;
         default:                   return EXTERNAL_LINE_CONNECTOR;
     }
 }
@@ -1557,6 +1599,7 @@ IOReturn IOAudioHDAController::performPowerStateChange(IOAudioDevicePowerState o
     if (newPowerState == kIOAudioDeviceSleep) {
         // The engines are already paused by IOAudioFamily; stop polling a controller about to lose power.
         if (jackTimer) jackTimer->cancelTimeout();
+        if (displayTimer) displayTimer->cancelTimeout();
         LOG("going to sleep");
     } else if (oldPowerState == kIOAudioDeviceSleep) {
         // Power was cut: the controller and the codec forgot everything. Rebuild it before
@@ -1604,6 +1647,11 @@ void IOAudioHDAController::restoreAfterWake() {
         pollJacks();
         jackTimer->setTimeoutMS(250);
     }
+    if (displayTimer) {
+        displaySignature = 0;           // the codec forgot its device selection: route again
+        routeDisplayAudio();
+        displayTimer->setTimeoutMS(1000);
+    }
 
     setState(inputEngine ? "engine-active-in-out" : "engine-active");
     LOG("wake: restored");
@@ -1649,6 +1697,10 @@ void IOAudioHDAController::familyTimerFired(OSObject *owner, IOTimerEventSource 
     int graft = self->graftAppleFamily();
     if (graft > 0) {
         self->setProperty("IOAudioHDAFamily", "macOS IOAudioFamily (grafted)");
+        if (self->waitForIntelGraphics()) {
+            sender->setTimeoutMS(1000);
+            return;
+        }
         if (self->startHardware()) self->createAudioDevices();
         return;                          // done, the timer is not armed again
     }
