@@ -1600,6 +1600,7 @@ IOReturn IOAudioHDAController::performPowerStateChange(IOAudioDevicePowerState o
         // The engines are already paused by IOAudioFamily; stop polling a controller about to lose power.
         if (jackTimer) jackTimer->cancelTimeout();
         if (displayTimer) displayTimer->cancelTimeout();
+        quietOutputs();
         LOG("going to sleep");
     } else if (oldPowerState == kIOAudioDeviceSleep) {
         // Power was cut: the controller and the codec forgot everything. Rebuild it before
@@ -1607,6 +1608,38 @@ IOReturn IOAudioHDAController::performPowerStateChange(IOAudioDevicePowerState o
         restoreAfterWake();
     }
     return result;
+}
+
+// Before the power goes (sleep, shutdown, restart): the amplifiers are muted first, then the
+// speaker amplifier (EAPD) and the pins are turned off, so that nothing is playing or amplified
+// when the codec loses power: that moment pops in the speakers otherwise. Digital outputs
+// (HDMI / DisplayPort) are left alone. Waking rebuilds everything (restoreAfterWake).
+void IOAudioHDAController::quietOutputs() {
+    if (!registers || !verbLock) return;
+    constexpr uint32_t kMute = 0x80;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < hda::kMaxOutputs; i++) {
+            if (!outputPathValid[i] || outputKind[i] == hda::kKindHDMI) continue;
+            const hda::OutputPath &path = outputPaths[i];
+            const hda::Codec *codec = findCodec(path.codec);
+            const hda::Widget *pin = codec ? findWidget(codec, path.pin) : nullptr;
+            if (!pin) continue;
+            if (pass == 0) {
+                const hda::Widget *chain[3] = { findWidget(codec, path.dac), path.via ? findWidget(codec, path.via) : nullptr, pin };
+                for (const hda::Widget *widget : chain) {
+                    if (widget && (widget->caps & hda::kWidgetCapsOutAmp)) {
+                        sendVerb16(codec->address, widget->node, hda::kVerbSetAmpGainMute,
+                                   hda::kAmpOutput | hda::kAmpLeft | hda::kAmpRight | kMute);
+                    }
+                }
+            } else {
+                if (pin->pinCaps & hda::kPinCapsEAPD) sendVerb(codec->address, pin->node, hda::kVerbSetEAPD, 0, nullptr);
+                sendVerb(codec->address, pin->node, hda::kVerbSetPinControl, 0, nullptr);
+            }
+        }
+        if (pass == 0) IOSleep(5);   // the amplifiers settle before the speaker amplifier goes off
+    }
+    LOG("outputs muted and turned off before power down");
 }
 
 void IOAudioHDAController::restoreAfterWake() {

@@ -166,6 +166,7 @@ private:
     void setState(const char *state);
     bool resetController(uint16_t *codecMask);
     void restoreAfterWake();
+    void quietOutputs();
     bool getParameter(uint32_t codec, uint32_t node, uint32_t parameter, uint32_t *value);
     bool sendCommand(uint32_t command, uint32_t *response);
     void applyIntelSettings();
@@ -212,6 +213,9 @@ private:
     uint32_t framebufferTick {0};
     bool graphicsWaitDone {false};
     bool waitForIntelGraphics();
+    static IOPCIDevice *findIntelGraphics();
+    static bool hasDisplayWithAudio();
+    int displayPowerState();
     static bool hasIntelGraphics();
     static bool hasIntelFramebuffer();
     bool startHardware();

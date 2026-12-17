@@ -88,7 +88,7 @@ The trade-off: a hand-made AppleALC layout can include fixes for one specific ma
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | HP ProBook 650 G1 | Intel Lynx Point `8086:8c20` | IDT 92HD91BXX `0x111d76e0` | Tahoe 26 | OpenCore | Playback, volume, mute, microphone, headphone switching, sleep and wake. DisplayPort audio from the HD 4600 (`8086:0c0c`, Intel `0x80862807`) with volume |
 | HP ProDesk 600 G1 | Intel Lynx Point `8086:8c20` | Realtek ALC221 `0x10ec0221` | Tahoe 26 | OpenCore | Playback, volume, USB audio in and out alongside |
-| HP EliteBook 840 G4 | Intel Sunrise Point-LP `8086:9d71` | Conexant CX8200 `0x14f12008` | Tahoe 26.7.3 | OpenCore | Playback, volume, built-in digital microphone, USB audio in and out alongside |
+| HP EliteBook 840 G4 | Intel Sunrise Point-LP `8086:9d71` | Conexant CX8200 `0x14f12008` | Tahoe 26.7.3 | OpenCore | Playback, volume, built-in digital microphone, DisplayPort audio from the HD 620 (`8086:5916`, Intel `0x8086280b`) with volume, USB audio in and out alongside |
 | Dell OptiPlex 790 | Intel 6 Series `8086:1c20` | Realtek ALC269 `0x10ec0269` | Ventura 13 | Clover | Line Out, Internal Speakers, Headphones on plug, microphone, USB webcam and USB sound card alongside |
 
 Reports for other controllers and codecs are welcome.
@@ -167,6 +167,7 @@ ioreg -l | grep -i "IOAudioHDA"
 | `IOAudioHDAIntelHDMI` | Vendor widget of the Intel display codec, before and after its pins are shown |
 | `IOAudioHDADisplayAudio` | Displays with audio found in the framebuffers: port, pipe, pin, converter and presence |
 | `IOAudioHDAGraphicsWait` | Intel controllers: how long the reset waited for the Intel framebuffer |
+| `IOAudioHDADisplayPowerWait` | Skylake to Comet Lake graphics: how long the reset waited for the display to publish its audio and for the graphics power well that the HDMI / DisplayPort codec needs |
 
 Kernel messages start with `IOAudioHDA:`:
 

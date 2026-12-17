@@ -74,10 +74,14 @@ int IOAudioHDAController::detectDigitalSinks(hda::DigitalSink *sinks) {
     // No display announced through the codec: the graphics driver may still send audio on the
     // port without telling the codec. One "HDMI" output then plays on every HDMI / DP pin the
     // firmware declares as a jack.
+    // An Intel display codec only plays through the Intel graphics: without an Intel framebuffer
+    // (displays on another graphics card), it gets no output.
+    bool intelDisplays = hasIntelFramebuffer();
     if (!count) {
         int declared = 0;
         for (uint32_t c = 0; c < numCodecs; c++) {
             const hda::Codec *codec = codecs[c];
+            if (!intelDisplays && (codec->vendorID >> 16) == 0x8086) continue;
             for (uint32_t w = 0; w < codec->numWidgets; w++) {
                 const hda::Widget *pin = &codec->widgets[w];
                 if (!hda::isOutputPin(pin) || hda::pinDevice(pin->config) != hda::kPinDeviceDigitalOut) continue;
@@ -91,6 +95,11 @@ int IOAudioHDAController::detectDigitalSinks(hda::DigitalSink *sinks) {
         numMirrorPins = 0;
         for (uint32_t c = 0; c < numCodecs; c++) {
             const hda::Codec *codec = codecs[c];
+            if (!intelDisplays && (codec->vendorID >> 16) == 0x8086) {
+                strlcat(summary, summary[0] ? "; " : "", sizeof(summary));
+                strlcat(summary, "Intel HDMI codec skipped: no Intel display", sizeof(summary));
+                continue;
+            }
             for (uint32_t w = 0; w < codec->numWidgets; w++) {
                 const hda::Widget *pin = &codec->widgets[w];
                 if (!hda::isOutputPin(pin) || hda::pinDevice(pin->config) != hda::kPinDeviceDigitalOut) continue;
@@ -550,7 +559,28 @@ bool IOAudioHDAController::waitForIntelGraphics() {
     if (!framebufferTick && hasIntelFramebuffer()) framebufferTick = familyWaitTicks;
     uint32_t waited = familyWaitTicks - graphicsWaitStart;
     bool ready = framebufferTick && familyWaitTicks >= framebufferTick + 2;
-    if (!ready && waited < 30) return true;
+    // Skylake to Comet Lake graphics: the display codec (HDMI / DP) answers the controller reset
+    // only while the graphics power well 2 is on, and the graphics driver turns that on once the
+    // display is lit. The display publishes audio-codec-info some seconds after its framebuffer
+    // (10 s at most), then the reset waits for the power well (20 s in all, from the framebuffer).
+    if (ready) {
+        int power = displayPowerState();           // -1 not Gen9 or no answer, 0 off, 1 on
+        if (power >= 0) {
+            bool display = hasDisplayWithAudio();
+            uint32_t since = familyWaitTicks - framebufferTick;
+            if (!display && since < 10) return true;
+            if (display && power == 0 && since < 20) return true;
+            char note[96];
+            if (!display)      snprintf(note, sizeof(note), "no display with audio after %u s, started anyway", since);
+            else if (power == 0) snprintf(note, sizeof(note), "power well 2 still off after %u s, started anyway", since);
+            else               snprintf(note, sizeof(note), "display with audio, power well 2 on after %u s", since);
+            setProperty("IOAudioHDADisplayPowerWait", note);
+            LOG("display power wait: %s", note);
+        }
+    }
+    // Found: 2 s more for its displays. Not found after 5 s: the Intel graphics have no display
+    // (screens on another graphics card), no reason to wait longer.
+    if (!ready && (framebufferTick ? true : waited < 5)) return true;
     graphicsWaitDone = true;
     char text[96];
     if (ready) snprintf(text, sizeof(text), "Intel framebuffer after %u s, reset %u s later", framebufferTick - graphicsWaitStart, familyWaitTicks - framebufferTick);
@@ -558,6 +588,80 @@ bool IOAudioHDAController::waitForIntelGraphics() {
     setProperty("IOAudioHDAGraphicsWait", text);
     LOG("graphics wait: %s", text);
     return false;
+}
+
+// The Intel display controller (PCI class 0x03, vendor 0x8086), retained; null if none.
+IOPCIDevice *IOAudioHDAController::findIntelGraphics() {
+    OSDictionary *match = IOService::serviceMatching("IOPCIDevice");
+    if (!match) return nullptr;
+    OSIterator *iterator = IOService::getMatchingServices(match);
+    match->release();
+    if (!iterator) return nullptr;
+    IOPCIDevice *found = nullptr;
+    while (OSObject *object = iterator->getNextObject()) {
+        IOPCIDevice *device = OSDynamicCast(IOPCIDevice, object);
+        if (!device) continue;
+        if (device->configRead16(kIOPCIConfigVendorID) == 0x8086 &&
+            device->configRead8(kIOPCIConfigClassCode + 2) == 0x03) {
+            found = device;
+            found->retain();
+            break;
+        }
+    }
+    iterator->release();
+    return found;
+}
+
+// An Intel framebuffer whose display takes audio (it publishes audio-codec-info).
+bool IOAudioHDAController::hasDisplayWithAudio() {
+    OSDictionary *match = IOService::serviceMatching("AppleIntelFramebuffer");
+    if (!match) return false;
+    OSIterator *iterator = IOService::getMatchingServices(match);
+    match->release();
+    if (!iterator) return false;
+    bool found = false;
+    while (OSObject *object = iterator->getNextObject()) {
+        IOService *framebuffer = OSDynamicCast(IOService, object);
+        OSData *info = framebuffer ? OSDynamicCast(OSData, framebuffer->getProperty("audio-codec-info")) : nullptr;
+        if (!info || info->getLength() < 3) continue;
+        const uint8_t *bytes = static_cast<const uint8_t *>(info->getBytesNoCopy());
+        if (bytes[0] || bytes[1] || bytes[2]) {
+            found = true;
+            break;
+        }
+    }
+    iterator->release();
+    return found;
+}
+
+// Power well 2 of Skylake to Comet Lake (Gen9) graphics, read only. The four request registers
+// (BIOS, driver, KVMR, debug) at 0x45400 each carry its request (bit 31) and state (bit 30). Returns 1 on, 0 off,
+// -1 when the graphics are not Gen9 or the registers do not answer.
+int IOAudioHDAController::displayPowerState() {
+    constexpr uint32_t kPowerWells = 0x45400;
+    IOPCIDevice *gpu = findIntelGraphics();
+    if (!gpu) return -1;
+    // Gen9 device IDs: Skylake 19xx, Kaby Lake 59xx and 87xx, Coffee Lake 3Exx, Comet Lake 9Bxx.
+    uint16_t family = static_cast<uint16_t>(gpu->configRead16(kIOPCIConfigDeviceID) >> 8);
+    if (family != 0x19 && family != 0x59 && family != 0x87 && family != 0x3E && family != 0x9B) {
+        gpu->release();
+        return -1;
+    }
+    IOMemoryMap *map = gpu->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0);
+    gpu->release();
+    if (!map) return -1;
+    int state = -1;
+    if (map->getLength() >= kPowerWells + 16) {
+        uint32_t all = 0, first = 0xFFFFFFFFu;
+        for (uint32_t i = 0; i < 4; i++) {
+            uint32_t value = *reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress() + kPowerWells + 4 * i);
+            if (!i) first = value;
+            all |= value;
+        }
+        if (first != 0xFFFFFFFFu) state = (all & (3u << 30)) ? 1 : 0;   // requested (31) or on (30): in use either way
+    }
+    map->release();
+    return state;
 }
 
 // An Intel display controller (PCI class 0x03, vendor 0x8086) on the machine.

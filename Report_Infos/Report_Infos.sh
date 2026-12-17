@@ -183,6 +183,7 @@ function report(controllers, system, kexts, devices) {
         if (c[KEYS.family]) L.push('  Family      : ' + c[KEYS.family]);
         if (c[KEYS.language]) L.push('  Language    : ' + c[KEYS.language]);
         if (c.IOAudioHDAGraphicsWait) L.push('  Graphics    : ' + c.IOAudioHDAGraphicsWait);
+        if (c.IOAudioHDADisplayPowerWait) L.push('  Display power: ' + c.IOAudioHDADisplayPowerWait);
         if (c.IOAudioDeviceManufacturerName) L.push('  Manufacturer: ' + c.IOAudioDeviceManufacturerName);
 
         const codecs = c[KEYS.codecs] || [];
