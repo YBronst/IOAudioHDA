@@ -71,6 +71,7 @@ public:
     SInt32 currentDataSource(bool input) const;
     SInt32 inputSourceValue(const char **name) const;   // the only input, named after its pin
     void selectDataSource(bool input, SInt32 value);
+    bool onRadeonGraphics() const { return pciVendor == 0x1002; }
 
 private:
     uint16_t pciVendor {0};

@@ -534,6 +534,19 @@ IOReturn IOAudioHDAEngine::clipOutputSamples(const void *mixBuf, void *sampleBuf
             }
         }
     }
+
+    // Radeon HDMI controllers may read the ring straight from memory without
+    // snooping the CPU caches: push the frames we just wrote out to memory so
+    // the controller never plays stale data from the previous lap.
+    if (!input && controller && controller->onRadeonGraphics() && numSampleFrames) {
+        const uintptr_t line = 64;
+        uintptr_t first = reinterpret_cast<uintptr_t>(dst) & ~(line - 1);
+        uintptr_t last = reinterpret_cast<uintptr_t>(dst + numSampleFrames * channels) - 1;
+        __asm__ volatile("mfence" ::: "memory");
+        for (uintptr_t p = first; p <= last; p += line)
+            __asm__ volatile("clflush (%0)" :: "r"(p) : "memory");
+        __asm__ volatile("mfence" ::: "memory");
+    }
     return kIOReturnSuccess;
 }
 
