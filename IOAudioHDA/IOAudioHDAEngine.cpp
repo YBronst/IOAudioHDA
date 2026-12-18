@@ -172,7 +172,7 @@ void IOAudioHDAEngine::stopStream() {
 bool IOAudioHDAEngine::initHardware(IOService *provider) {
     if (!super::initHardware(provider)) return false;
 
-    setDescription(input ? "IOAudioHDA Input" : controller->outputName(group));
+    setDescription(input ? controller->inputName() : controller->outputDeviceName(group));
 
     IOAudioSampleRate rate = { kSampleRate, 0 };
     setSampleRate(&rate);

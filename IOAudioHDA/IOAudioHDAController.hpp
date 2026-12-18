@@ -57,7 +57,9 @@ public:
     bool getVolumeRange(bool input, int group, uint32_t *numSteps, uint32_t *stepSize, uint32_t *offset) const;
     void setVolume(bool input, int group, uint32_t gain, bool mute);
     void setOutputLevels(int group, uint32_t left, uint32_t right, bool muteLeft, bool muteRight);
-    const char *outputName(int group) const;
+    const char *outputName(int group) const;        // name of one output (speakers, headphones...)
+    const char *outputDeviceName(int group) const;  // name of the output device that plays it
+    const char *inputName() const;     // input device name, in the language of iahda-lang=
     // One device per output: the device's only data source and its USB-Audio terminal type,
     // so macOS knows which device is the headphones (menu bar icon). False/0 otherwise.
     bool outputSource(int group, SInt32 *value, const char **name) const;

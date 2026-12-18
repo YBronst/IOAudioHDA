@@ -1007,6 +1007,35 @@ const char *IOAudioHDAController::outputName(int group) const {
     return outputNames[group];
 }
 
+// The output device's name, shown by Audio MIDI Setup and System Information, and by Sound
+// settings when the device has no data source selector (a single output).
+// One device per output: that output's name. One device for everything: the only output's
+// name, or the generic word when it switches between several (Sound settings then show the
+// data source names).
+const char *IOAudioHDAController::outputDeviceName(int group) const {
+    if (splitOutputs) return outputName(group);
+    int only = -1, count = 0;
+    for (int i = 0; i < hda::kMaxOutputs; i++) {
+        if (!outputPathValid[i]) continue;
+        if (only < 0) only = i;
+        count++;
+    }
+    if (count == 1 && outputNames[only][0]) return outputNames[only];
+    if (count > 1) return lang().output;
+    return "IOAudioHDA Output";
+}
+
+// The input device's name, shown by Audio MIDI Setup and System Information (Sound settings
+// show the data source instead). One input: named after its pin, like its data source.
+// Built-in and jack microphones on one device: the generic word, true for both.
+const char *IOAudioHDAController::inputName() const {
+    if (micSwitch) return lang().microphone;
+    if (!inputPathValid) return "IOAudioHDA Input";
+    const char *name = nullptr;
+    inputSourceValue(&name);
+    return name ? name : "IOAudioHDA Input";
+}
+
 bool IOAudioHDAController::dacShared(int index) const {
     for (int h = 0; h < hda::kMaxOutputs; h++) {
         if (h != index && outputPathValid[h] && sameDAC(h, index)) return true;
