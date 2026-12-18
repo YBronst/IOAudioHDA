@@ -492,6 +492,20 @@ void IOAudioHDAEngine::createDataSource() {
     LOG("%s data source selector ready (%u sources)", input ? "input" : "output", count);
 }
 
+// One device per output: its single data source carries the output's name, and Sound settings
+// show that name. The selection is removed and added again with the new name (the family's
+// replaceAvailableSelection would put a bare string where the selection dictionary is).
+void IOAudioHDAEngine::renameDataSource() {
+    if (!dataSource || input) return;
+    SInt32 value = 0;
+    const char *name = nullptr;
+    if (!controller->outputSource(group, &value, &name) || !name) return;
+    if (dataSource->removeAvailableSelection(value) != kIOReturnSuccess) return;
+    if (dataSource->addAvailableSelection(value, name) != kIOReturnSuccess) {
+        dataSource->addAvailableSelection(value, name);   // never leave the selector empty
+    }
+}
+
 void IOAudioHDAEngine::notifyDataSource(SInt32 value) {
     if (!dataSource) return;
     OSNumber *number = OSNumber::withNumber(static_cast<unsigned long long>(static_cast<UInt32>(value)), 32);

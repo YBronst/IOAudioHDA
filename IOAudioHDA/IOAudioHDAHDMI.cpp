@@ -8,6 +8,7 @@
 //
 
 #include "IOAudioHDAController.hpp"
+#include "IOAudioHDAEngine.hpp"
 #include "HDARegisters.hpp"
 
 #include <IOKit/IOLib.h>
@@ -112,6 +113,11 @@ int IOAudioHDAController::detectDigitalSinks(hda::DigitalSink *sinks) {
                     sink->pin = pin->node;
                     sink->displayPort = false;
                     strlcpy(sink->name, "HDMI", sizeof(sink->name));
+                    if (pciVendor == 0x1002) {   // Radeon: the display's own name when it is already known
+                        char monitor[hda::kNameSize] = "";
+                        int seen = 0;
+                        if (findMonitorNames(monitor, sizeof(monitor), &seen) > 0) strlcpy(sink->name, monitor, sizeof(sink->name));
+                    }
                     count = 1;
                 } else if (numMirrorPins < hda::kMaxSinks) {
                     mirrorPins[numMirrorPins][0] = static_cast<uint8_t>(codec->address);
@@ -432,7 +438,93 @@ void IOAudioHDAController::enableAMDFramebufferAudio(IOService *framebuffer) {
 // That pin is pointed at the display: its converter, the InfoFrame, its output. When the firmware
 // left DP 1.2 on, the pin has one device per pipe, and the display's pipe is selected first.
 // Published as IOAudioHDADisplayAudio.
+// The name of a display, from its EDID: the "monitor name" descriptor (tag 0xFC) of the base block.
+static bool edidMonitorName(const uint8_t *edid, uint32_t length, char *out, size_t size) {
+    if (length < 128 || size < 14) return false;
+    static const uint8_t header[8] = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00 };
+    if (memcmp(edid, header, sizeof(header)) != 0) return false;
+    for (uint32_t offset = 54; offset <= 108; offset += 18) {
+        const uint8_t *d = edid + offset;
+        if (d[0] || d[1] || d[2] || d[3] != 0xFC) continue;
+        size_t n = 0;
+        for (uint32_t i = 5; i < 18; i++) {
+            if (d[i] == 0x0A) break;
+            if (d[i] < 0x20 || d[i] > 0x7E) break;
+            out[n++] = static_cast<char>(d[i]);
+        }
+        while (n && out[n - 1] == ' ') n--;
+        out[n] = 0;
+        return n > 0;
+    }
+    return false;
+}
+
+// Radeon only. The names of the displays on this graphics card, joined with " + ". The EDID is
+// published by the display objects under the framebuffer. `displaysSeen` counts the displays
+// found, with or without a name.
+int IOAudioHDAController::findMonitorNames(char *out, size_t size, int *displaysSeen) {
+    out[0] = 0;
+    *displaysSeen = 0;
+    int named = 0;
+    OSDictionary *match = IOService::serviceMatching("IOFramebuffer");
+    if (!match) return 0;
+    OSIterator *iterator = IOService::getMatchingServices(match);
+    match->release();
+    if (!iterator) return 0;
+    while (OSObject *object = iterator->getNextObject()) {
+        IOService *framebuffer = OSDynamicCast(IOService, object);
+        if (!framebuffer || !sameGraphics(framebuffer)) continue;
+        OSData *info = OSDynamicCast(OSData, framebuffer->getProperty("audio-codec-info"));
+        if (!info || info->getLength() < 3) continue;
+        const uint8_t *bytes = static_cast<const uint8_t *>(info->getBytesNoCopy());
+        if (!bytes[0] && !bytes[1] && !bytes[2]) continue;
+        if (!amdFramebufferHasDisplay(framebuffer)) continue;
+        (*displaysSeen)++;
+        OSObject *property = framebuffer->copyProperty("IODisplayEDID", gIOServicePlane, kIORegistryIterateRecursively);
+        OSData *edid = OSDynamicCast(OSData, property);
+        char name[hda::kNameSize] = "";
+        if (edid && edidMonitorName(static_cast<const uint8_t *>(edid->getBytesNoCopy()), edid->getLength(), name, sizeof(name))) {
+            if (named) strlcat(out, " + ", size);
+            strlcat(out, name, size);
+            named++;
+        }
+        if (property) property->release();
+    }
+    iterator->release();
+    return named;
+}
+
+// A Radeon display is named after its EDID once it is known: the HDMI output takes the name
+// of the monitor, in Sound settings and in Audio MIDI Setup.
+void IOAudioHDAController::refreshMonitorName() {
+    if (pciVendor != 0x1002) return;
+    char name[hda::kNameSize] = "";
+    int seen = 0;
+    int named = findMonitorNames(name, sizeof(name), &seen);
+    if (!seen) return;
+    if (!named) {
+        if (!monitorMissing) {
+            monitorMissing = true;
+            setProperty("IOAudioHDAMonitorName", "not found: the display has no IODisplayEDID under its framebuffer");
+        }
+        return;
+    }
+    monitorMissing = false;
+    if (strncmp(name, monitorName, sizeof(monitorName)) == 0) return;
+    strlcpy(monitorName, name, sizeof(monitorName));
+    setProperty("IOAudioHDAMonitorName", monitorName);
+    for (int i = 0; i < hda::kMaxOutputs; i++) {
+        if (!outputPathValid[i] || outputKind[i] != hda::kKindHDMI) continue;
+        strlcpy(outputNames[i], monitorName, sizeof(outputNames[i]));
+        IOAudioHDAEngine *target = splitOutputs ? groupEngine[i] : engine;
+        if (target) target->setDescription(splitOutputs ? outputName(i) : outputDeviceName(i));
+        if (target && splitOutputs) target->renameDataSource();
+    }
+    LOG("monitor name %s", monitorName);
+}
+
 void IOAudioHDAController::routeDisplayAudio() {
+    refreshMonitorName();
     struct Display { uint8_t codec, pipe, port; bool displayPort; IOService *framebuffer; };
     Display displays[4] {};
     int count = 0;

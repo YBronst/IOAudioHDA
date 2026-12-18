@@ -119,6 +119,10 @@ private:
     void startDisplayWatch();
     static void displayTimerFired(OSObject *owner, IOTimerEventSource *sender);
     void routeDisplayAudio();
+    char monitorName[hda::kNameSize] {};              // Radeon: the display's name from its EDID
+    bool monitorMissing {false};                      // a display is there but no name was found
+    int findMonitorNames(char *out, size_t size, int *displaysSeen);
+    void refreshMonitorName();
     const hda::OutputPath *hdmiPathForPin(uint32_t codec, uint32_t pin) const;
     char digitalTag[32] {};                           // PCI location when the controller has digital outputs only
 public:

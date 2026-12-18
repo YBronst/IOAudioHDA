@@ -26,6 +26,7 @@ class IOAudioHDAEngine : public IOAudioEngine {
 
 public:
     bool initWithController(IOAudioHDAController *controller, bool input, int group);
+    void renameDataSource();              // the output's name changed: show it in the data source too
     void notifyDataSource(SInt32 value);  // the controller switched the data source (jack change)
     OSString *getLocalUniqueID() override;
     void restoreLevels();             // re-applies the current volume and mute (after wake)
