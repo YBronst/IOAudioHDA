@@ -83,6 +83,8 @@ constexpr uint32_t kVerbSetHDMIDipData   = 0x731;
 constexpr uint32_t kVerbSetHDMIDipXmit   = 0x732;
 constexpr uint32_t kVerbSetHDMIChanSlot  = 0x734;   // HDMI channel slot: (slot << 4) | channel
 constexpr uint32_t kVerbATISetChannelAllocation = 0x771;   // AMD HDMI codecs, vendor verbs
+constexpr uint32_t kVerbATISetRampRate       = 0x770;   // AMD converter: ramp rate (get: 0xF70 on a pin = speaker allocation)
+constexpr uint32_t kVerbATIGetSpeakerAlloc   = 0xF70;
 constexpr uint32_t kVerbATISetMultichannel01   = 0x777;
 constexpr uint32_t kVerbATISetMultichannel23   = 0x778;
 constexpr uint32_t kVerbATISetMultichannel45   = 0x779;

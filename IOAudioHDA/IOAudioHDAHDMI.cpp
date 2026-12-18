@@ -12,6 +12,7 @@
 
 #include <IOKit/IOLib.h>
 #include <IOKit/IOTimerEventSource.h>
+#include <IOKit/graphics/IOFramebuffer.h>
 #include <IOKit/pci/IOPCIDevice.h>
 #include <libkern/libkern.h>
 
@@ -290,13 +291,17 @@ void IOAudioHDAController::setupHDMIPath(const hda::OutputPath &path, bool displ
     const hda::Codec *codec = findCodec(path.codec);
     if (!codec) return;
     sendVerb(codec->address, path.dac, hda::kVerbSetCvtChanCount, 1, nullptr);   // 2 channels
-    if ((codec->vendorID >> 16) == 0x1002) setupAMDChannels(codec->address, path.pin);
+    if ((codec->vendorID >> 16) == 0x1002) setupAMDChannels(codec->address, path.dac, path.pin);
     sendAudioInfoFrame(codec->address, path.pin, displayPort);
 }
 
 // AMD HDMI codecs place the channels themselves: only the first channel pair is on, the speaker
 // allocation is front left / right, and channels 0 and 1 go to slots 0 and 1.
-void IOAudioHDAController::setupAMDChannels(uint32_t codecAddress, uint32_t pin) {
+void IOAudioHDAController::setupAMDChannels(uint32_t codecAddress, uint32_t dac, uint32_t pin) {
+    // Codecs of revision 3 and later: the converter ramps the PCM volume up (rate 180).
+    uint32_t revision = 0;
+    getParameter(codecAddress, 0, hda::kParamRevisionID, &revision);
+    if ((revision & 0xFF00) >= 0x0300) sendVerb(codecAddress, dac, hda::kVerbATISetRampRate, 180, nullptr);
     const uint32_t pairs[4] = { hda::kVerbATISetMultichannel01, hda::kVerbATISetMultichannel23,
                                 hda::kVerbATISetMultichannel45, hda::kVerbATISetMultichannel67 };
     for (uint32_t k = 0; k < 4; k++) {
@@ -390,13 +395,45 @@ void IOAudioHDAController::displayTimerFired(OSObject *owner, IOTimerEventSource
     sender->setTimeoutMS(1000);
 }
 
+// An AMD framebuffer publishes audio-codec-info for every connector, display or not (the WX 4100
+// has six of them, one display). A connector has a display when its signal type is set or
+// the framebuffer drives pixels.
+bool IOAudioHDAController::amdFramebufferHasDisplay(IOService *framebuffer) const {
+    const char *keys[2] = { kIOFBAVSignalTypeKey, "IOFBCurrentPixelCount" };
+    for (int k = 0; k < 2; k++) {
+        OSObject *value = framebuffer->getProperty(keys[k]);
+        if (OSNumber *number = OSDynamicCast(OSNumber, value)) {
+            if (number->unsigned64BitValue()) return true;
+        } else if (OSData *data = OSDynamicCast(OSData, value)) {
+            const uint8_t *bytes = static_cast<const uint8_t *>(data->getBytesNoCopy());
+            for (unsigned i = 0; i < data->getLength(); i++) if (bytes[i]) return true;
+        }
+    }
+    return false;
+}
+
+// Asks the AMD framebuffer of a display to turn its audio on (attribute kConnectionEnableAudio),
+// under the framebuffer's own gate. Called once when the display appears, not on every watch.
+static IOReturn amdFramebufferAudioAction(OSObject *target, void *, void *, void *, void *) {
+    IOFramebuffer *framebuffer = static_cast<IOFramebuffer *>(target);
+    return framebuffer->setAttributeForConnection(0, kConnectionEnableAudio, 1);
+}
+
+void IOAudioHDAController::enableAMDFramebufferAudio(IOService *framebuffer) {
+    if (!framebuffer->metaCast("IOFramebuffer")) return;
+    IOWorkLoop *loop = framebuffer->getWorkLoop();
+    if (!loop) return;
+    IOReturn result = loop->runAction(amdFramebufferAudioAction, framebuffer);
+    LOG("AMD framebuffer audio: 0x%x", result);
+}
+
 // Each framebuffer with a display that takes audio publishes audio-codec-info: byte 0 codec,
 // byte 1 display pipe, byte 2 the codec pin of its connector (Intel: 5, 6, 7 for ports B, C, D).
 // That pin is pointed at the display: its converter, the InfoFrame, its output. When the firmware
 // left DP 1.2 on, the pin has one device per pipe, and the display's pipe is selected first.
 // Published as IOAudioHDADisplayAudio.
 void IOAudioHDAController::routeDisplayAudio() {
-    struct Display { uint8_t codec, pipe, port; bool displayPort; };
+    struct Display { uint8_t codec, pipe, port; bool displayPort; IOService *framebuffer; };
     Display displays[4] {};
     int count = 0;
     uint32_t signature = 0x811C9DC5u;
@@ -413,6 +450,7 @@ void IOAudioHDAController::routeDisplayAudio() {
         if (!info || info->getLength() < 3) continue;
         const uint8_t *bytes = static_cast<const uint8_t *>(info->getBytesNoCopy());
         if (!bytes[0] && !bytes[1] && !bytes[2]) continue;
+        if (pciVendor == 0x1002 && !amdFramebufferHasDisplay(framebuffer)) continue;
         uint32_t connector = 0;
         OSData *type = OSDynamicCast(OSData, framebuffer->getProperty("connector-type"));
         if (type && type->getLength() >= 4) memcpy(&connector, type->getBytesNoCopy(), sizeof(connector));
@@ -422,11 +460,17 @@ void IOAudioHDAController::routeDisplayAudio() {
         d.pipe = bytes[1];
         d.port = bytes[2];
         d.displayPort = connector == 0x400;
+        d.framebuffer = framebuffer;
+        framebuffer->retain();
         uint32_t key = d.codec | (static_cast<uint32_t>(d.pipe) << 8) | (static_cast<uint32_t>(d.port) << 16) |
                        (d.displayPort ? 1u << 24 : 0u);
         signature = (signature ^ key) * 0x01000193u;
     }
     iterator->release();
+    struct Release {
+        Display *list; int &n;
+        ~Release() { for (int i = 0; i < n; i++) if (list[i].framebuffer) list[i].framebuffer->release(); }
+    } releaseDisplays { displays, count };
     if (signature == displaySignature) return;
     displaySignature = signature;
     for (uint32_t c = 0; c < 16; c++) displayPortPins[c] = 0;
@@ -436,6 +480,7 @@ void IOAudioHDAController::routeDisplayAudio() {
         const Display &d = displays[i];
         char item[192];
         // The codec the framebuffer names, otherwise the Intel codec with HDMI pins.
+        if (pciVendor == 0x1002) enableAMDFramebufferAudio(d.framebuffer);
         const hda::Codec *codec = findCodec(d.codec);
         uint32_t maker = codec ? codec->vendorID >> 16 : 0;
         if (maker != 0x8086 && maker != 0x1002) {
@@ -495,11 +540,17 @@ void IOAudioHDAController::routeDisplayAudio() {
         sendVerb(codec->address, pin->node, hda::kVerbGetPinSense, 0, &sense);
         hda::DigitalSink sink {};
         bool eld = (sense & hda::kPinSenseELDValid) && readELD(codec->address, pin->node, &sink);
+        // AMD codecs have no standard ELD: a display is there when the speaker allocation is set.
+        uint32_t speakers = 0;
+        bool amd = (codec->vendorID >> 16) == 0x1002;
+        if (amd) sendVerb(codec->address, pin->node, hda::kVerbATIGetSpeakerAlloc, 0, &speakers);
+        char amdText[40] = "";
+        if (amd) snprintf(amdText, sizeof(amdText), ", speakers 0x%08x", speakers);
         snprintf(item, sizeof(item),
-                 "%sport %u pipe %u (%s): codec %u pin 0x%02x DAC 0x%02x, %u device%s, device 0x%02x, sense 0x%08x%s%s",
+                 "%sport %u pipe %u (%s): codec %u pin 0x%02x DAC 0x%02x, %u device%s, device 0x%02x, sense 0x%08x%s%s%s",
                  summary[0] ? "; " : "", d.port, d.pipe, d.displayPort ? "DisplayPort" : "HDMI", codec->address,
                  pin->node, path->dac, devices, devices > 1 ? "s" : "", selected & 0x3F, sense,
-                 eld ? ", ELD " : "", eld ? sink.name : "");
+                 amdText, eld ? ", ELD " : "", eld ? sink.name : "");
         strlcat(summary, item, sizeof(summary));
     }
     if (!count) strlcpy(summary, "no display with audio", sizeof(summary));

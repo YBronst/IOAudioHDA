@@ -102,7 +102,9 @@ private:
     static uint32_t intelVendorNode(uint32_t vendorID);
     bool showIntelDisplayPins(uint32_t address, uint32_t node, uint32_t *before, uint32_t *after);
     void fixIntelDisplayConnections(hda::Codec *codec, OSArray *lines);
-    void setupAMDChannels(uint32_t codecAddress, uint32_t pin);
+    void setupAMDChannels(uint32_t codecAddress, uint32_t dac, uint32_t pin);
+    bool amdFramebufferHasDisplay(IOService *framebuffer) const;
+    void enableAMDFramebufferAudio(IOService *framebuffer);
     void sendAudioInfoFrame(uint32_t codecAddress, uint32_t pin, bool displayPort);
     void enableDigitalPin(const hda::Codec *codec, const hda::Widget *pin);
     void prepareHDMIStream(int group);
