@@ -179,14 +179,14 @@ log show --last boot | grep IOAudioHDA
 
 Requirements: Xcode (or the Command Line Tools) and git.
 
-Double-click `build.tool`. On the first run it downloads MacKernelSDK next to the project. The kext is written to `Build/IOAudioHDA.kext` and the report tool to `Build/Report_Infos`, and the build stops with a clear message if the binary is not a valid kext.
+Double-click `build.tool`. It uses the kernel headers and libkmod of the installed SDK, so nothing is downloaded. The kext is written to `Build/IOAudioHDA.kext` and the report tool to `Build/Report_Infos`, and the build stops with a clear message if the binary is not a valid kext.
 
 ### Why there is no Xcode project
 
 IOAudioHDA is built by `build.tool`, a short script that calls Apple's own compiler (`clang`, found with `xcrun`) step by step. This is a choice, not a shortcut:
 
 - **Xcode is not required.** The Command Line Tools are enough, and any Xcode version works. There is no `.xcodeproj` that breaks or needs upgrading when Xcode changes.
-- **It builds for macOS 11 to 27 from any Mac.** The kernel headers come from MacKernelSDK, not from the SDK of the installed Xcode, so the kext targets macOS 11 whatever Xcode you have.
+- **It builds for macOS 11 to 27 from any Mac.** The kernel headers and libkmod come from the SDK of the installed Xcode or Command Line Tools, and nothing is downloaded. The kext still targets macOS 11 whatever Xcode you have.
 - **The kernel needs exact settings.** The kext is built with `-mkernel`, linked as a kext bundle with libkmod, and compiled with `-mllvm -disable-atexit-based-global-dtor-lowering` so that the compiler does not call `__cxa_atexit`, a function the kernel does not provide. The built-in IOAudioFamily is also compiled with `IOAudioFamilyCompat.h` included first, which gives its classes their own names. These settings are written once in the script instead of being spread across Xcode build settings.
 - **The result is checked.** After linking, the script checks that `Info.plist` is valid, that the binary is a real kext bundle (`MH_KEXT_BUNDLE`), and that it does not need `__cxa_atexit`. The build stops with a clear message if any check fails.
 - **The same script builds the releases.** GitHub Actions runs the same `build.tool`, so a release is built exactly like your local build.
@@ -215,7 +215,6 @@ IOAudioHDA/
 - **chris1111**: author of IOAudioHDA
 - **Apple**: [IOAudioFamily 740.1](https://github.com/apple-oss-distributions/IOAudioFamily), built in unmodified, Apple Public Source License 2.0
 - **Apple**: [XNU](https://github.com/apple-oss-distributions/xnu) kernel export lists, used to check that every kernel symbol exists from macOS 11 to 27
-- **Acidanthera**: [MacKernelSDK](https://github.com/acidanthera/MacKernelSDK), kernel headers and libkmod used for the build
 - **Intel**: High Definition Audio Specification, revision 1.0a, for controller registers, streams, verbs and parameters
 - **Linux kernel HD-audio driver**: reference for the Intel controller settings (traffic class and snoop)
 - **chris1111 and the CloverHackyColor team**: [VoodooHDA](https://github.com/CloverHackyColor/VoodooHDA), whose bootloader build first showed that IOAudioFamily can be embedded in an injected kext

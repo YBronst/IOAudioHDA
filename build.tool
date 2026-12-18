@@ -17,7 +17,6 @@ FAMILY="$ROOT/IOAudioFamily"
 BUILD="$ROOT/Build"
 OBJ="$BUILD/obj"
 KEXT="$BUILD/$NAME.kext"
-SDKDIR="$ROOT/MacKernelSDK"
 
 fail() {
     echo ""
@@ -36,10 +35,11 @@ CLANG="$(xcrun -f clang)"
 CLANGXX="$(xcrun -f clang++)"
 [ -x "$CLANGXX" ] || fail "clang++ not found"
 
-if [ ! -d "$SDKDIR/Headers" ]; then
-    echo "Downloading MacKernelSDK..."
-    git clone --depth 1 https://github.com/acidanthera/MacKernelSDK.git "$SDKDIR" || fail "cannot clone MacKernelSDK"
-fi
+# Kernel headers and libkmod come from the SDK of the installed Xcode (or Command Line Tools).
+SDK="$(xcrun --show-sdk-path)"
+KHEADERS="$SDK/System/Library/Frameworks/Kernel.framework/Headers"
+[ -d "$KHEADERS" ] || fail "Kernel.framework headers not found in $SDK"
+[ -f "$SDK/usr/lib/libkmod.a" ] && [ -f "$SDK/usr/lib/libkmodc++.a" ] || fail "libkmod.a / libkmodc++.a not found in $SDK/usr/lib"
 
 RESDIR="$("$CLANG" -print-resource-dir)/include"
 
@@ -47,7 +47,7 @@ COMMON=(
     -target x86_64-apple-macos11.0
     -mkernel
     -nostdinc
-    -isystem "$SDKDIR/Headers"
+    -isystem "$KHEADERS"
     -isystem "$RESDIR"
     -DKERNEL -DKERNEL_PRIVATE -DDRIVER_PRIVATE -DAPPLE -DNeXT
     -O2 -g
@@ -89,7 +89,7 @@ echo "Linking..."
 CPPOBJS=("$OBJ"/family_*.o "$OBJ"/hda_*.o)
 "$CLANGXX" -target x86_64-apple-macos11.0 -mkernel -nostdlib \
     -Xlinker -kext \
-    -L"$SDKDIR/Library/universal" \
+    -L"$SDK/usr/lib" \
     "${CPPOBJS[@]}" -lkmodc++ "$OBJ/kmod_info.o" -lkmod \
     -o "$KEXT/Contents/MacOS/$NAME" || fail "link error"
 
