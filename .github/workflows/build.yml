@@ -4,7 +4,8 @@ name: Build
 #
 # Automatic release: when a push to main carries a new version in IOAudioHDA/Info.plist
 # (CFBundleShortVersionString) and there is no release v<version> yet, the workflow creates
-# the tag v<version> on that commit and publishes the release with the kext attached.
+# the tag v<version> on that commit and publishes the release with the kext attached. Its notes
+# list the commits since the previous release (subject and description of each commit).
 # Pushes that keep the same version only build: the existing release is never changed.
 #
 # A release published by hand on the website also gets the kext attached (its tag must be
@@ -28,6 +29,8 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0     # the whole history and the tags, for the release notes
 
       - name: Build IOAudioHDA.kext
         run: zsh ./build.tool
@@ -82,7 +85,35 @@ jobs:
             echo "Release $TAG already exists: nothing to publish (change the version in Info.plist to release)."
             exit 0
           fi
+          # Notes: the commits since the previous release. A commit's subject is its line, the
+          # lines of its description go under it. Merges and the version commit are left out;
+          # the author is named when it is not the owner of the repository.
+          PREVIOUS=$(git tag --list 'v*' --sort=-v:refname | grep -vx "$TAG" | head -n 1 || true)
+          RANGE="HEAD"
+          if [ -n "$PREVIOUS" ]; then RANGE="$PREVIOUS..HEAD"; fi
+          git log --no-merges --reverse --format='%x1e%an%x1f%s%x1f%b' $RANGE > Dist/commits.txt
+          python3 - "$VERSION" "$GITHUB_REPOSITORY_OWNER" "$GITHUB_REPOSITORY" "$PREVIOUS" "$TAG" > Dist/notes.md <<'PYEOF'
+          import re, sys
+          version, owner, repo, previous, tag = sys.argv[1:6]
+          lines = ["## What's new", ""]
+          for record in open("Dist/commits.txt", encoding="utf-8").read().split("\x1e"):
+              if not record.strip():
+                  continue
+              author, subject, body = (record.split("\x1f") + ["", ""])[:3]
+              author, subject = author.strip(), subject.strip()
+              if re.fullmatch(r"IOAudioHDA " + re.escape(version), subject):
+                  continue
+              by = "" if author.lower() == owner.lower() else " (by " + author + ")"
+              lines.append("- " + subject + by)
+              for text in body.strip().splitlines():
+                  if text.strip():
+                      lines.append("  " + text.strip())
+          if previous:
+              lines += ["", "**Full changelog:** https://github.com/" + repo + "/compare/" + previous + "..." + tag]
+          print("\n".join(lines))
+          PYEOF
+          cat Dist/notes.md
           gh release create "$TAG" $FILES \
             --target "$GITHUB_SHA" \
             --title "IOAudioHDA $VERSION" \
-            --generate-notes
+            --notes-file Dist/notes.md

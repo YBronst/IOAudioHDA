@@ -629,9 +629,10 @@ bool IOAudioHDAController::waitForIntelGraphics() {
             LOG("display power wait: %s", note);
         }
     }
-    // Found: 2 s more for its displays. Not found after 5 s: the Intel graphics have no display
-    // (screens on another graphics card), no reason to wait longer.
-    if (!ready && (framebufferTick ? true : waited < 5)) return true;
+    // Found: 2 s more for its displays. Not found after 30 s: the Intel graphics have no display
+    // (screens on another graphics card). Some framebuffers come up late (10 s on a NUC5 with
+    // Clover), so the wait is not cut shorter.
+    if (!ready && (framebufferTick ? true : waited < 30)) return true;
     graphicsWaitDone = true;
     char text[96];
     if (ready) snprintf(text, sizeof(text), "Intel framebuffer after %u s, reset %u s later", framebufferTick - graphicsWaitStart, familyWaitTicks - framebufferTick);
