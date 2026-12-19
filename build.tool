@@ -1,7 +1,7 @@
 #!/bin/zsh
 #
 # build.tool - IOAudioHDA
-# Double-click to build Build/IOAudioHDA.kext (x86_64, macOS 11 and later)
+# Double-click to build Build/IOAudioHDA.kext (x86_64, macOS 10.15 and later)
 # and Build/Report_Infos, the report tool.
 # Requires Xcode (or the Command Line Tools) and git.
 # On GitHub Actions (CI set) it does not wait for a key or open Finder.

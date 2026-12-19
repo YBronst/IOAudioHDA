@@ -96,7 +96,7 @@ Reports for other controllers and codecs are welcome.
 ## Requirements
 
 - An Intel or AMD x86_64 Hackintosh with an HD Audio controller
-- macOS 11 Big Sur to macOS 27
+- macOS 10.15 Catalina to macOS 27
 - OpenCore or Clover
 
 ## Installation
@@ -117,11 +117,14 @@ Reports for other controllers and codecs are welcome.
 
 AppleALC, VoodooHDA, SimpleHDA, HDAUniversal or an AppleHDA root patch. IOAudioHDA drives the audio controller on its own.
 
+The HDA engine uses a 32768-frame DMA ring buffer. This resolved recurring playback artifacts on one ALC897 system; other hardware should be tested.
+
 ### Boot argument
 
 | Argument | Effect |
 | :--- | :--- |
 | `-iahdaoff` | Disables IOAudioHDA |
+| `-iahdaradoff` | Leaves recognized native Radeon HDMI/DisplayPort audio controllers to macOS. Off by default; without this argument IOAudioHDA probes Radeon audio controllers as it does other HDA controllers. |
 | `iahda-lang=xx` | Names the outputs and inputs in this language instead of English, for example `iahda-lang=fr` |
 
 The kernel cannot know the language of your macOS session, so the language is chosen with this boot argument. Codes: `ar` `cs` `da` `de` `el` `en` `es` `fi` `fr` `he` `hu` `it` `ja` `ko` `nb` `nl` `pl` `pt-BR` `pt-PT` `ro` `ru` `sk` `sv` `tr` `uk` `zh-Hans` `zh-Hant`. Without the argument, or with an unknown code, the names stay in English.
@@ -151,6 +154,8 @@ ioreg -l | grep -i "IOAudioHDA"
 | `IOAudioHDAState` | `engine-active-in-out` or `engine-active` when audio works, `waiting-for-ioaudiofamily` while it waits for macOS, `graft-failed` if macOS's IOAudioFamily did not look as expected, `detected-no-output` on a controller with no output it can drive, or the step that failed |
 | `IOAudioHDAFamily` | `macOS IOAudioFamily (grafted)` once IOAudioHDA has joined macOS's IOAudioFamily |
 | `IOAudioHDAController` | PCI IDs, capabilities and number of streams |
+| `IOAudioHDAMuteMode` | Output mute path: `hardware`, `sample-fallback`, or `sample-volume` |
+| `IOAudioHDAMuted` | Current mute state on the audio engine (0 unmuted, 1 muted) |
 | `IOAudioHDACodecs` | Every codec with its function groups and widget graph |
 | `IOAudioHDASpeakerPath`, `IOAudioHDAHeadphonePath`, `IOAudioHDALineOutPath` | Output paths in use |
 | `IOAudioHDAExtraOutputs` | The other output jacks (more line outs, S/PDIF), each with its name and path |
@@ -186,7 +191,7 @@ Double-click `build.tool`. It uses the kernel headers and libkmod of the install
 IOAudioHDA is built by `build.tool`, a short script that calls Apple's own compiler (`clang`, found with `xcrun`) step by step. This is a choice, not a shortcut:
 
 - **Xcode is not required.** The Command Line Tools are enough, and any Xcode version works. There is no `.xcodeproj` that breaks or needs upgrading when Xcode changes.
-- **It builds for macOS 11 to 27 from any Mac.** The kernel headers and libkmod come from the SDK of the installed Xcode or Command Line Tools, and nothing is downloaded. The kext still targets macOS 11 whatever Xcode you have.
+- **It builds for macOS 10.15 to 27 from any Mac.** The kernel headers and libkmod come from the SDK of the installed Xcode or Command Line Tools, and nothing is downloaded. The kext works on macOS 10.15 to 27 whatever Xcode you have.
 - **The kernel needs exact settings.** The kext is built with `-mkernel`, linked as a kext bundle with libkmod, and compiled with `-mllvm -disable-atexit-based-global-dtor-lowering` so that the compiler does not call `__cxa_atexit`, a function the kernel does not provide. The built-in IOAudioFamily is also compiled with `IOAudioFamilyCompat.h` included first, which gives its classes their own names. These settings are written once in the script instead of being spread across Xcode build settings.
 - **The result is checked.** After linking, the script checks that `Info.plist` is valid, that the binary is a real kext bundle (`MH_KEXT_BUNDLE`), and that it does not need `__cxa_atexit`. The build stops with a clear message if any check fails.
 - **The same script builds the releases.** GitHub Actions runs the same `build.tool`, so a release is built exactly like your local build.
@@ -204,7 +209,7 @@ IOAudioHDA/
 │   ├── HDAOutputPlan.hpp      Which output jacks get a device, with which converter
 │   ├── HDAStrings.hpp         Output and input names in 27 languages
 │   └── IOAudioFamilyCompat.h  Gives the built-in IOAudioFamily classes their own names,
-│                              and lets IOAudioFamily build for macOS 11 to 27
+│                              and lets IOAudioFamily build for macOS 10.15 to 27
 ├── Report_Infos/           Report tool: Report_Infos.sh, built into a binary by build.tool
 ├── IOAudioFamily/          Apple IOAudioFamily 740.1, unmodified (APSL 2.0)
 └── Resources/              Icons
@@ -214,7 +219,7 @@ IOAudioHDA/
 
 - **chris1111**: author of IOAudioHDA
 - **Apple**: [IOAudioFamily 740.1](https://github.com/apple-oss-distributions/IOAudioFamily), built in unmodified, Apple Public Source License 2.0
-- **Apple**: [XNU](https://github.com/apple-oss-distributions/xnu) kernel export lists, used to check that every kernel symbol exists from macOS 11 to 27
+- **Apple**: [XNU](https://github.com/apple-oss-distributions/xnu) kernel export lists, used to check that every kernel symbol exists from macOS 10.15 to 27
 - **Intel**: High Definition Audio Specification, revision 1.0a, for controller registers, streams, verbs and parameters
 - **Linux kernel HD-audio driver**: reference for the Intel controller settings (traffic class and snoop)
 - **chris1111 and the CloverHackyColor team**: [VoodooHDA](https://github.com/CloverHackyColor/VoodooHDA), whose bootloader build first showed that IOAudioFamily can be embedded in an injected kext

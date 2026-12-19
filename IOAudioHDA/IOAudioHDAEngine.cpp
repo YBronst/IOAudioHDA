@@ -26,7 +26,7 @@ namespace {
 
 constexpr UInt32   kSampleRate      = 48000;
 constexpr UInt32   kChannels        = 2;
-constexpr UInt32   kFramesPerBuffer = 8192;                 // ~170 ms, whatever the sample size
+constexpr UInt32   kFramesPerBuffer = 32768;                // ~683 ms at 48 kHz
 constexpr UInt32   kBDLEntries      = 2;
 constexpr UInt32   kBDLOffset       = 0;                    // BDL at the start of the DMA buffer
 constexpr UInt32   kSampleOffsetInDMA = 4096;               // samples on the next page
@@ -181,6 +181,7 @@ bool IOAudioHDAEngine::initHardware(IOService *provider) {
     IOAudioSampleRate rate = { kSampleRate, 0 };
     setSampleRate(&rate);
     setNumSampleFramesPerBuffer(kFramesPerBuffer);
+    setProperty("IOAudioHDABufferFrames", kFramesPerBuffer, 32);
     if (input) setInputSampleOffset(kSampleOffset);   // clients read this far behind the DMA position
     else       setSampleOffset(kSampleOffset);        // clients write this far ahead of it
 
@@ -352,6 +353,11 @@ bool IOAudioHDAEngine::createControls() {
         softwareMute = true;
         LOG("output amp cannot mute: software mute");
     }
+    if (!input) {
+        setProperty("IOAudioHDAMuteMode", softwareVolume ? "sample-volume"
+                   : softwareMute ? "sample-fallback" : "hardware");
+        setProperty("IOAudioHDAMuted", static_cast<UInt32>(0), 32);
+    }
 
     volume = static_cast<SInt32>(offset ? offset : steps);
     muted = false;
@@ -461,6 +467,9 @@ IOReturn IOAudioHDAEngine::muteChanged(OSObject *target, IOAudioControl *control
     IOAudioHDAEngine *self = OSDynamicCast(IOAudioHDAEngine, target);
     if (!self) return kIOReturnBadArgument;
     self->muted = newValue != 0;
+    self->setProperty("IOAudioHDAMuted", static_cast<UInt32>(self->muted ? 1 : 0), 32);
+    LOG("%s mute %s (sample fallback %s)", self->input ? "input" : self->controller->outputName(self->group),
+        self->muted ? "on" : "off", self->softwareMute ? "enabled" : "disabled");
     self->applyLevels();
     return kIOReturnSuccess;
 }
