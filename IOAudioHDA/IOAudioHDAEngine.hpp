@@ -51,6 +51,11 @@ private:
     bool input {false};
     int group {0};                // output group: 0 speakers, 1 headphones, 2 line out, 3+ other jacks
     uint8_t streamTag {1};
+    // Sample format, from the controller: 16-bit, or 24-bit samples in 32-bit containers.
+    uint16_t hdaFormat {0x0011};
+    bool deepSamples {false};
+    uint32_t bytesPerFrame {4};
+    uint32_t bufferSize {0};
     IOTimerEventSource *timer {nullptr};
     IOBufferMemoryDescriptor *dmaBuffer {nullptr};  // BDL page + sample buffer
     IODMACommand *dmaCommand {nullptr};

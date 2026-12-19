@@ -54,6 +54,9 @@ constexpr uint8_t  kSDSTSClearAll  = 0x1C;  // BCIS | FIFOE | DESE
 
 // Stream format: 48 kHz base, x1, /1, 16-bit, 2 channels
 constexpr uint16_t kFormat48k16Stereo = 0x0011;
+// Same with 24-bit samples (bits 6:4 = 011). The samples travel in 32-bit containers, the 24
+// bits left-aligned, which is how HD Audio carries every sample larger than 16 bits.
+constexpr uint16_t kFormat48k24Stereo = 0x0031;
 
 // Intel PCI configuration registers
 constexpr uint8_t  kPCITCSEL       = 0x44;  // traffic class select, bits 2:0
@@ -121,6 +124,7 @@ constexpr uint32_t kParamNodeCount      = 0x04;
 constexpr uint32_t kParamFunctionGroup  = 0x05;
 constexpr uint32_t kParamWidgetCaps     = 0x09;
 constexpr uint32_t kParamPCMSupport     = 0x0A;
+constexpr uint32_t kPCMSupport24Bit     = 1u << 19;     // in the PCM sizes: 8, 16, 20, 24, 32 = bits 16 to 20
 constexpr uint32_t kParamPinCaps        = 0x0C;
 constexpr uint32_t kParamAmpInCaps      = 0x0D;
 constexpr uint32_t kParamConnListLength = 0x0E;
@@ -137,6 +141,7 @@ constexpr uint32_t kWidgetCapsDigital  = 1u << 9;
 constexpr uint32_t kWidgetCapsInAmp    = 1u << 1;
 constexpr uint32_t kWidgetCapsOutAmp   = 1u << 2;
 constexpr uint32_t kWidgetCapsAmpOverride = 1u << 3;
+constexpr uint32_t kWidgetCapsFormatOverride = 1u << 4;   // the converter has its own PCM sizes and rates
 constexpr uint32_t kWidgetCapsPowerCtrl = 1u << 10;
 
 // Pin capabilities
