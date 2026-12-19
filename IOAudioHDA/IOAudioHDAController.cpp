@@ -905,6 +905,9 @@ void IOAudioHDAController::addVolumeNode(const hda::OutputPath &path, int group)
             volumeSteps[group]    = steps;
             volumeStepSize[group] = (caps >> 16) & 0x7F;
             volumeOffset[group]   = caps & 0x7F;
+            volumeMuteCapable[group] = (caps & hda::kAmpCapsMute) != 0;
+        } else if (!(caps & hda::kAmpCapsMute)) {
+            volumeMuteCapable[group] = false;   // the device mutes through all its amps, so all must be able to
         }
         volumeNodes[group][numVolumeNodes[group]++] = { path.codec, node, false, 0 };
         if (numVolumeNodes[group] == 1) {

@@ -129,6 +129,7 @@ constexpr uint32_t kParamPinCaps        = 0x0C;
 constexpr uint32_t kParamAmpInCaps      = 0x0D;
 constexpr uint32_t kParamConnListLength = 0x0E;
 constexpr uint32_t kParamAmpOutCaps     = 0x12;
+constexpr uint32_t kAmpCapsMute         = 1u << 31;     // amplifier capabilities: the amp can mute
 constexpr uint32_t kParamDeviceListLength = 0x15;  // DP 1.2 pins: number of devices - 1 (bits 0-5)
 
 // Function group types

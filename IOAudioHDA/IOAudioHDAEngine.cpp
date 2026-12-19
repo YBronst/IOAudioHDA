@@ -347,6 +347,12 @@ bool IOAudioHDAEngine::createControls() {
     IOFixed minDB = -static_cast<IOFixed>(offset) * quarterDBPerStep * (65536 / 4);
     IOFixed maxDB = (static_cast<IOFixed>(steps) - static_cast<IOFixed>(offset)) * quarterDBPerStep * (65536 / 4);
 
+    // An amp that has gain steps only ignores the mute bit: the mute control then silences the samples.
+    if (!input && !softwareVolume && !controller->outputCanMute(group)) {
+        softwareMute = true;
+        LOG("output amp cannot mute: software mute");
+    }
+
     volume = static_cast<SInt32>(offset ? offset : steps);
     muted = false;
     levelSteps = steps;
@@ -430,12 +436,17 @@ void IOAudioHDAEngine::applyLevels() {
         gainRight = kSoftwareGain[right];
         return;
     }
+    // Mute in the amp, unless the amp cannot: then the samples are silenced and the amp stays unmuted.
+    bool ampMute = muted && !softwareMute;
+    if (softwareMute) {
+        gainLeft = gainRight = muted ? 0 : 32768;
+    }
     if (input || !hasBalance) {
-        controller->setVolume(input, group, static_cast<uint32_t>(volume), muted);
+        controller->setVolume(input, group, static_cast<uint32_t>(volume), ampMute);
         return;
     }
     // Each channel at its own level; the mute control silences both.
-    controller->setOutputLevels(group, static_cast<uint32_t>(leftLevel), static_cast<uint32_t>(rightLevel), muted, muted);
+    controller->setOutputLevels(group, static_cast<uint32_t>(leftLevel), static_cast<uint32_t>(rightLevel), ampMute, ampMute);
 }
 
 IOReturn IOAudioHDAEngine::volumeChanged(OSObject *target, IOAudioControl *control, SInt32 oldValue, SInt32 newValue) {
@@ -544,7 +555,7 @@ IOReturn IOAudioHDAEngine::clipOutputSamples(const void *mixBuf, void *sampleBuf
     if (deepSamples) {
         SInt32 *deep = static_cast<SInt32 *>(sampleBuf) + firstSampleFrame * channels;
         IOAF_Float32ToNativeInt32(src, deep, numSampleFrames * channels);
-        if (softwareVolume && channels) {
+        if ((softwareVolume || softwareMute) && channels) {
             SInt32 left = gainLeft, right = gainRight;
             if (left != 32768 || right != 32768) {
                 for (UInt32 frame = 0; frame < numSampleFrames; frame++) {
@@ -562,8 +573,8 @@ IOReturn IOAudioHDAEngine::clipOutputSamples(const void *mixBuf, void *sampleBuf
     SInt16 *dst = static_cast<SInt16 *>(sampleBuf) + firstSampleFrame * channels;
     IOAF_Float32ToNativeInt16(src, dst, numSampleFrames * channels);
 
-    // Software volume (outputs without an amp): channel 0 left, the others right.
-    if (softwareVolume && channels) {
+    // Software volume (outputs without an amp) and software mute: channel 0 left, the others right.
+    if ((softwareVolume || softwareMute) && channels) {
         SInt32 left = gainLeft, right = gainRight;
         if (left != 32768 || right != 32768) {
             for (UInt32 frame = 0; frame < numSampleFrames; frame++) {

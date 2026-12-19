@@ -72,6 +72,9 @@ public:
     SInt32 inputSourceValue(const char **name) const;   // the only input, named after its pin
     void selectDataSource(bool input, SInt32 value);
     bool onRadeonGraphics() const { return pciVendor == 0x1002; }
+    // Whether every output amp of this device can mute. When one cannot (many DAC amps only have
+    // gain steps), the hardware ignores the mute bit and the engine mutes the samples instead.
+    bool outputCanMute(int group) const { return group >= 0 && group < hda::kMaxOutputs && volumeMuteCapable[group]; }
     // Stream format of an engine (hda::kFormat48k16Stereo or ...24Stereo): the same value goes to
     // the stream descriptor and to the converters, so the engine asks here and the codec setup
     // uses the same answer.
@@ -140,6 +143,7 @@ private:
     struct VolumeNode { uint8_t codec; uint8_t node; bool inputAmp; uint8_t index; };
     VolumeNode volumeNodes[hda::kMaxOutputs][3] {};
     uint32_t numVolumeNodes[hda::kMaxOutputs] {};
+    bool volumeMuteCapable[hda::kMaxOutputs] {};
     uint32_t volumeSteps[hda::kMaxOutputs] {}, volumeStepSize[hda::kMaxOutputs] {}, volumeOffset[hda::kMaxOutputs] {};
     // Sample size of each converter, decided once when the paths are known: 24 bits when the
     // converter says it can carry them and the output is analog, 16 bits otherwise.

@@ -71,6 +71,7 @@ private:
     bool hasBalance {false};
     // Outputs without a hardware amp (HDMI, DisplayPort): the level is applied to the samples.
     bool softwareVolume {false};
+    bool softwareMute {false};      // the output amp cannot mute: mute is applied to the samples
     volatile SInt32 gainLeft {32768}, gainRight {32768};   // 32768 = 0 dB
     void applyLevels();
 
