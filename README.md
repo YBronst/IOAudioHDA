@@ -90,6 +90,11 @@ The trade-off: a hand-made AppleALC layout can include fixes for one specific ma
 | HP ProDesk 600 G1 | Intel Lynx Point `8086:8c20` | Realtek ALC221 `0x10ec0221` | Tahoe 26 | OpenCore | Playback, volume, USB audio in and out alongside |
 | HP EliteBook 840 G4 | Intel Sunrise Point-LP `8086:9d71` | Conexant CX8200 `0x14f12008` | Tahoe 26.7.3 | OpenCore | Playback, volume, built-in digital microphone, DisplayPort audio from the HD 620 (`8086:5916`, Intel `0x8086280b`) with volume, USB audio in and out alongside |
 | Dell OptiPlex 790 | Intel 6 Series `8086:1c20` | Realtek ALC269 `0x10ec0269` | Ventura 13 | Clover | Line Out, Internal Speakers, Headphones on plug, microphone, USB webcam and USB sound card alongside |
+| Desktop, Radeon RX 580 (tester MacNB) | Intel Comet Lake | Realtek ALC1168 | Sequoia 15.8 | OpenCore | Playback, volume, mute on each jack, AMD HDMI and DisplayPort audio, also handed to Apple's own driver with `-iahdaradoff` |
+| Gigabyte Z690 desktop (tester Fabio) | Intel Z690 | Realtek ALC1220-VB | Tahoe 26.7.4 | — | 24-bit analog playback, AMD HDMI audio, jack detection, sleep and wake |
+| Desktop, AMD `1002:ab38` HDMI (tester Makasrock) | — | Realtek ALC897 | Tahoe 26 | Clover | Playback, AMD HDMI audio |
+| Intel NUC5, i3-5010U (tester LockDown) | Intel Wildcat Point-LP `8086:9ca0` | Realtek ALC283 `0x10ec0283` | Ventura 13.7.8 | — | Playback, headphone jack, microphone, Intel HDMI audio |
+| Generic All-in-One 3, Ivy Bridge, i3-3110M (tester LockDown) | Intel 7 Series `8086:1e20` | Realtek ALC662 `0x10ec0662` | Monterey 12.7.6 | — | Playback, Intel HDMI audio (`8086:2806`), Line Out, microphone |
 
 Reports for other controllers and codecs are welcome.
 
